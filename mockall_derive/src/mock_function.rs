@@ -49,7 +49,7 @@ fn dedynify(ty: &mut Type) -> bool {
                 }
             }
 
-            *tr.elem = parse2(quote!(Box<#tto>)).unwrap();
+            *tr.elem = parse2(quote!(::std::boxed::Box<#tto>)).unwrap();
             return true;
         }
     }
@@ -146,7 +146,7 @@ fn send_syncify(wc: &mut Option<WhereClause>, bounded_ty: Type) {
         path: Path {
             leading_colon: Some(<Token![::]>::default()),
             segments: [
-                PathSegment::from(format_ident!("std")),
+                PathSegment::from(format_ident!("core")),
                 PathSegment::from(format_ident!("marker")),
                 PathSegment::from(format_ident!("Send")),
             ].into_iter().collect(),
@@ -159,7 +159,7 @@ fn send_syncify(wc: &mut Option<WhereClause>, bounded_ty: Type) {
         path: Path {
             leading_colon: Some(<Token![::]>::default()),
             segments: [
-                PathSegment::from(format_ident!("std")),
+                PathSegment::from(format_ident!("core")),
                 PathSegment::from(format_ident!("marker")),
                 PathSegment::from(format_ident!("Sync")),
             ].into_iter().collect(),
@@ -558,16 +558,19 @@ impl MockFunction {
                     #deref {
                         let __mockall_guard = #outer_mod_path::get_expectations()
                             .lock().unwrap();
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move ||  {
+                        ::std::panic::catch_unwind(::core::panic::AssertUnwindSafe(move ||  {
                             __mockall_guard.#call #tbf(#(#call_exprs,)*)
                         })).unwrap_or_else(|__mockall_e| {
                             #outer_mod_path::get_expectations().clear_poison();
                             // Drain all expectations so other tests can run with a
                             // blank slate.  But ignore errors so we don't
                             // double-panic.
-                            let _ = #outer_mod_path::get_expectations()
-                                .lock()
-                                .map(|mut g| g.checkpoint().collect::<Vec<_>>());
+                            let _ = ::core::result::Result::map(
+                                #outer_mod_path::get_expectations().lock(),
+                                |mut g| ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                                    g.checkpoint()
+                                )
+                            );
                             ::std::panic::resume_unwind(__mockall_e);
                         })
                     }
@@ -597,10 +600,12 @@ impl MockFunction {
             quote!(
                 #(#attrs)*
                 {
-                    let __mockall_timeses = #inner_mod_ident::get_expectations().lock()
-                        .unwrap()
-                        .checkpoint()
-                        .collect::<Vec<_>>();
+                    let __mockall_timeses = ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                        #inner_mod_ident::get_expectations()
+                            .lock()
+                            .unwrap()
+                            .checkpoint()
+                    );
                 }
             )
         } else {
@@ -633,7 +638,7 @@ impl MockFunction {
             #[doc = #context_docstr]
             #v fn #context_ident() -> #outer_mod_path::Context #tg
             {
-                #outer_mod_path::Context::default()
+                ::core::default::Default::default()
             }
         )
     }
@@ -865,11 +870,6 @@ impl MockFunction {
             Box::new(ConcreteExpectationGuard{f: self})
         };
         let matcher = &Matcher{f: self};
-        let std_mutexguard = if self.is_static {
-            quote!(use ::std::sync::MutexGuard;)
-        } else {
-            quote!()
-        };
         let inner_mod_ident = self.inner_mod_ident();
         let rfunc: Box<dyn ToTokens> = if self.return_ref {
             Box::new(RefRfunc{f: self})
@@ -885,14 +885,7 @@ impl MockFunction {
             pub mod #inner_mod_ident {
                 use super::*;
                 use ::mockall::CaseTreeExt;
-                #std_mutexguard
-                use ::std::{
-                    boxed::Box,
-                    mem,
-                    ops::{DerefMut, Range},
-                    sync::Mutex,
-                    vec::Vec,
-                };
+                use ::std::ops::{DerefMut, Range};
                 #rfunc
                 #matcher
                 #common
@@ -926,14 +919,14 @@ impl ToTokens for Common<'_> {
         let with_generics = with_generics_idents.iter()
             .zip(self.f.predty.iter())
             .map(|(id, mt)|
-                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::std::marker::Send + 'static, )
+                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::core::marker::Send + 'static, )
             ).collect::<TokenStream>();
         let with_args = self.f.argnames.iter()
             .zip(with_generics_idents.iter())
             .map(|(argname, id)| quote!(#argname: #id, ))
             .collect::<TokenStream>();
         let boxed_withargs = argnames.iter()
-            .map(|aa| quote!(Box::new(#aa), ))
+            .map(|aa| quote!(::std::boxed::Box::new(#aa), ))
             .collect::<TokenStream>();
         let with_method = if self.f.concretize {
             quote!(
@@ -945,7 +938,7 @@ impl ToTokens for Common<'_> {
                     {
                         let mut __mockall_guard = self.matcher.lock().unwrap();
                         *__mockall_guard.deref_mut() =
-                            Matcher::Pred(Box::new((#boxed_withargs)));
+                            Matcher::Pred(::std::boxed::Box::new((#boxed_withargs)));
                     }
             )
         };
@@ -953,27 +946,27 @@ impl ToTokens for Common<'_> {
         quote!(
             /// Holds the stuff that is independent of the output type
             struct Common #ig #wc {
-                matcher: Mutex<Matcher #tg>,
-                seq_handle: Option<::mockall::SeqHandle>,
+                matcher: ::std::sync::Mutex<Matcher #tg>,
+                seq_handle: ::core::option::Option<::mockall::SeqHandle>,
                 times: ::mockall::Times
             }
 
-            impl #ig std::default::Default for Common #tg #wc
+            impl #ig ::core::default::Default for Common #tg #wc
             {
                 fn default() -> Self {
                     Common {
-                        matcher: Mutex::new(Matcher::default()),
-                        seq_handle: None,
-                        times: ::mockall::Times::default()
+                        matcher: ::std::sync::Mutex::new(::core::default::Default::default()),
+                        seq_handle: ::core::option::Option::None,
+                        times: ::core::default::Default::default()
                     }
                 }
             }
 
             impl #ig Common #tg #wc {
-                fn call<F: Fn() -> ::std::string::String>(&self, desc: F) {
+                fn call<F: ::core::ops::Fn() -> ::std::string::String>(&self, desc: F) {
                     self.times.call()
                         .unwrap_or_else(|m| {
-                            let desc = std::format!(
+                            let desc = ::std::format!(
                                 "{}", self.matcher.lock().unwrap());
                             panic!("{}: Expectation({}) {}", #funcname, desc,
                                 m);
@@ -992,7 +985,7 @@ impl ToTokens for Common<'_> {
                     __mockall_seq: &mut ::mockall::Sequence)
                     -> &mut Self
                 {
-                    self.seq_handle = Some(__mockall_seq.next_handle(
+                    self.seq_handle = ::core::option::Option::Some(__mockall_seq.next_handle(
                         ::mockall::times_to_minimum_call_count(&self.times)
                     ));
                     self
@@ -1014,19 +1007,19 @@ impl ToTokens for Common<'_> {
                 }
 
                 fn satisfy_sequence(&self) {
-                    if let Some(__mockall_handle) = &self.seq_handle {
+                    if let ::core::option::Option::Some(__mockall_handle) = &self.seq_handle {
                         __mockall_handle.satisfy()
                     }
                 }
 
                 fn called_sequence(&self) {
-                    if let Some(__mockall_handle) = &self.seq_handle {
+                    if let ::core::option::Option::Some(__mockall_handle) = &self.seq_handle {
                         __mockall_handle.called()
                     }
                 }
 
                 fn is_history_sequence(&self) -> bool {
-                    if let Some(__mockall_handle) = &self.seq_handle {
+                    if let ::core::option::Option::Some(__mockall_handle) = &self.seq_handle {
                         __mockall_handle.is_history()
                     } else {
                         false
@@ -1036,7 +1029,7 @@ impl ToTokens for Common<'_> {
                 /// Expect this expectation to be called any number of times
                 /// contained with the given range.
                 fn times<MockallR>(&mut self, __mockall_r: MockallR)
-                    where MockallR: Into<::mockall::TimesRange>
+                    where MockallR: ::core::convert::Into<::mockall::TimesRange>
                 {
                     self.times.times(__mockall_r)
                 }
@@ -1044,36 +1037,36 @@ impl ToTokens for Common<'_> {
                 #with_method
 
                 fn withf<MockallF>(&mut self, __mockall_f: MockallF)
-                    where MockallF: #hrtb Fn(#( #refpredty, )*)
-                                    -> bool + ::std::marker::Send + 'static
+                    where MockallF: #hrtb ::core::ops::Fn(#( #refpredty, )*)
+                                    -> bool + ::core::marker::Send + 'static
                 {
                     let mut __mockall_guard = self.matcher.lock().unwrap();
                     *__mockall_guard.deref_mut() =
-                         Matcher::Func(Box::new(__mockall_f));
+                         Matcher::Func(::std::boxed::Box::new(__mockall_f));
                 }
 
                 fn withf_st<MockallF>(&mut self, __mockall_f: MockallF)
-                    where MockallF: #hrtb Fn(#( #refpredty, )*)
+                    where MockallF: #hrtb ::core::ops::Fn(#( #refpredty, )*)
                                     -> bool + 'static
                 {
                     let mut __mockall_guard = self.matcher.lock().unwrap();
                     *__mockall_guard.deref_mut() =
                          Matcher::FuncSt(
-                             ::mockall::Fragile::new(Box::new(__mockall_f))
+                             ::mockall::Fragile::new(::std::boxed::Box::new(__mockall_f))
                         );
                 }
 
-                fn verify_sequence<F: Fn() -> ::std::string::String>(&self, desc: F) {
-                    if let Some(__mockall_handle) = &self.seq_handle {
+                fn verify_sequence<F: ::core::ops::Fn() -> ::std::string::String>(&self, desc: F) {
+                    if let ::core::option::Option::Some(__mockall_handle) = &self.seq_handle {
                         __mockall_handle.verify(desc)
                     }
                 }
             }
 
-            impl #ig Drop for Common #tg #wc {
+            impl #ig ::core::ops::Drop for Common #tg #wc {
                 fn drop(&mut self) {
                     if !::std::thread::panicking() {
-                        let desc = std::format!(
+                        let desc = ::std::format!(
                             "{}", self.matcher.lock().unwrap());
                         match self.times.is_satisfied() {
                             ::mockall::ExpectedCalls::TooFew => {
@@ -1116,7 +1109,7 @@ impl ToTokens for CommonExpectationMethods<'_> {
         let with_generics = with_generics_idents.iter()
             .zip(self.f.predty.iter())
             .map(|(id, mt)|
-                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::std::marker::Send + 'static, )
+                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::core::marker::Send + 'static, )
             ).collect::<TokenStream>();
         let with_args = self.f.argnames.iter()
             .zip(with_generics_idents.iter())
@@ -1170,7 +1163,7 @@ impl ToTokens for CommonExpectationMethods<'_> {
 
             /// Create a new, default, [`Expectation`](struct.Expectation.html)
             #v fn new() -> Self {
-                Self::default()
+                ::core::default::Default::default()
             }
 
             /// Expect this expectation to be called exactly once.  Shortcut for
@@ -1191,7 +1184,7 @@ impl ToTokens for CommonExpectationMethods<'_> {
             ///   - `.times(..=10)`
             /// * The wildcard: `.times(..)`
             #v fn times<MockallR>(&mut self, __mockall_r: MockallR) -> &mut Self
-                where MockallR: Into<::mockall::TimesRange>
+                where MockallR: ::core::convert::Into<::mockall::TimesRange>
             {
                 self.common.times(__mockall_r);
                 self
@@ -1204,8 +1197,8 @@ impl ToTokens for CommonExpectationMethods<'_> {
             /// This is equivalent to calling [`with`](#method.with) with a
             /// function argument, like `with(predicate::function(f))`.
             #v fn withf<MockallF>(&mut self, __mockall_f: MockallF) -> &mut Self
-                where MockallF: #hrtb Fn(#(&#predty, )*)
-                                -> bool + ::std::marker::Send + 'static
+                where MockallF: #hrtb ::core::ops::Fn(#(&#predty, )*)
+                                -> bool + ::core::marker::Send + 'static
             {
                 self.common.withf(__mockall_f);
                 self
@@ -1214,7 +1207,7 @@ impl ToTokens for CommonExpectationMethods<'_> {
             /// Single-threaded version of [`withf`](#method.withf).
             /// Can be used when the argument type isn't `Send`.
             #v fn withf_st<MockallF>(&mut self, __mockall_f: MockallF) -> &mut Self
-                where MockallF: #hrtb Fn(#(&#predty, )*)
+                where MockallF: #hrtb ::core::ops::Fn(#(&#predty, )*)
                                 -> bool + 'static
             {
                 self.common.withf_st(__mockall_f);
@@ -1238,12 +1231,12 @@ impl ToTokens for CommonExpectationsMethods<'_> {
             /// A collection of [`Expectation`](struct.Expectations.html)
             /// objects.  Users will rarely if ever use this struct directly.
             #[doc(hidden)]
-            #v struct Expectations #ig ( Vec<Expectation #tg>) #wc;
+            #v struct Expectations #ig ( ::std::vec::Vec<Expectation #tg>) #wc;
 
             impl #ig Expectations #tg #wc {
                 /// Verify that all current expectations are satisfied and clear
                 /// them.
-                #v fn checkpoint(&mut self) -> std::vec::Drain<Expectation #tg>
+                #v fn checkpoint(&mut self) -> ::std::vec::Drain<Expectation #tg>
                 {
                     self.0.drain(..)
                 }
@@ -1251,17 +1244,17 @@ impl ToTokens for CommonExpectationsMethods<'_> {
                 /// Create a new expectation for this method.
                 #v fn expect(&mut self) -> &mut Expectation #tg
                 {
-                    self.0.push(Expectation::default());
+                    self.0.push(::core::default::Default::default());
                     let __mockall_l = self.0.len();
                     &mut self.0[__mockall_l - 1]
                 }
 
                 #v const fn new() -> Self {
-                    Self(Vec::new())
+                    Self(::std::vec::Vec::new())
                 }
             }
             #[allow(single_use_lifetimes)]
-            impl #ig Default for Expectations #tg #wc
+            impl #ig ::core::default::Default for Expectations #tg #wc
             {
                 fn default() -> Self {
                     Expectations::new()
@@ -1305,7 +1298,7 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
         let with_generics = with_generics_idents.iter()
             .zip(self.f.predty.iter())
             .map(|(id, mt)|
-                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::std::marker::Send + 'static, )
+                quote!(#id: #hrtb ::mockall::Predicate<#mt> + ::core::marker::Send + 'static, )
             ).collect::<TokenStream>();
         let with_args = self.f.argnames.iter()
             .zip(with_generics_idents.iter())
@@ -1352,7 +1345,10 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             #v fn return_const<MockallOutput>
             (&mut self, __mockall_c: MockallOutput)
                 -> &mut Expectation #tg
-                where MockallOutput: Clone + Into<#output> + ::std::marker::Send + 'static
+                where MockallOutput: ::core::clone::Clone
+                    + ::core::convert::Into<#output>
+                    + ::core::marker::Send
+                    + 'static
             {
                 #expectations.0[self.i].return_const(__mockall_c)
             }
@@ -1362,7 +1358,9 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             #v fn return_const_st<MockallOutput>
             (&mut self, __mockall_c: MockallOutput)
                 -> &mut Expectation #tg
-                where MockallOutput: Clone + Into<#output> + 'static
+                where MockallOutput: ::core::clone::Clone
+                    + ::core::convert::Into<#output>
+                    + 'static
             {
                 #expectations.0[self.i].return_const_st(__mockall_c)
             }
@@ -1371,8 +1369,8 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::returning`](struct.Expectation.html#method.returning)
             #v fn returning<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb FnMut(#(#argty, )*)
-                    -> #output + ::std::marker::Send + 'static
+                where MockallF: #hrtb ::core::ops::FnMut(#(#argty, )*)
+                    -> #output + ::core::marker::Send + 'static
             {
                 #expectations.0[self.i].returning(__mockall_f)
             }
@@ -1381,8 +1379,8 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::return_once`](struct.Expectation.html#method.return_once)
             #v fn return_once<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb FnOnce(#(#argty, )*)
-                                -> #output + ::std::marker::Send + 'static
+                where MockallF: #hrtb ::core::ops::FnOnce(#(#argty, )*)
+                                -> #output + ::core::marker::Send + 'static
             {
                 #expectations.0[self.i].return_once(__mockall_f)
             }
@@ -1391,7 +1389,7 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::return_once_st`](struct.Expectation.html#method.return_once_st)
             #v fn return_once_st<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb FnOnce(#(#argty, )*)
+                where MockallF: #hrtb ::core::ops::FnOnce(#(#argty, )*)
                                 -> #output + 'static
             {
                 #expectations.0[self.i].return_once_st(__mockall_f)
@@ -1402,7 +1400,7 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::returning_st`](struct.Expectation.html#method.returning_st)
             #v fn returning_st<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb FnMut(#(#argty, )*)
+                where MockallF: #hrtb ::core::ops::FnMut(#(#argty, )*)
                                 -> #output + 'static
             {
                 #expectations.0[self.i].returning_st(__mockall_f)
@@ -1412,7 +1410,7 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::times`](struct.Expectation.html#method.times)
             #v fn times<MockallR>(&mut self, __mockall_r: MockallR)
                 -> &mut Expectation #tg
-                where MockallR: Into<::mockall::TimesRange>
+                where MockallR: ::core::convert::Into<::mockall::TimesRange>
             {
                 #expectations.0[self.i].times(__mockall_r)
             }
@@ -1423,8 +1421,8 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::withf`](struct.Expectation.html#method.withf)
             #v fn withf<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb Fn(#(&#predty, )*)
-                                -> bool + ::std::marker::Send + 'static
+                where MockallF: #hrtb ::core::ops::Fn(#(&#predty, )*)
+                                -> bool + ::core::marker::Send + 'static
             {
                 #expectations.0[self.i].withf(__mockall_f)
             }
@@ -1433,7 +1431,7 @@ impl ToTokens for ExpectationGuardCommonMethods<'_> {
             /// [`Expectation::withf_st`](struct.Expectation.html#method.withf_st)
             #v fn withf_st<MockallF>(&mut self, __mockall_f: MockallF)
                 -> &mut Expectation #tg
-                where MockallF: #hrtb Fn(#(&#predty, )*)
+                where MockallF: #hrtb ::core::ops::Fn(#(&#predty, )*)
                                 -> bool + 'static
             {
                 #expectations.0[self.i].withf_st(__mockall_f)
@@ -1487,7 +1485,7 @@ impl ToTokens for ConcreteExpectationGuard<'_> {
             // ExpectationGuard is only defined for expectations that return
             // 'static return types.
             #v struct ExpectationGuard #e_ig #e_wc {
-                guard: MutexGuard<'__mockall_lt, Expectations #tg>,
+                guard: ::std::sync::MutexGuard<'__mockall_lt, Expectations #tg>,
                 i: usize
             }
 
@@ -1497,7 +1495,7 @@ impl ToTokens for ConcreteExpectationGuard<'_> {
                 // Should only be called from the mockall_derive generated
                 // code
                 #[doc(hidden)]
-                #v fn new(mut __mockall_guard: MutexGuard<'__mockall_lt, Expectations #tg>)
+                #v fn new(mut __mockall_guard: ::std::sync::MutexGuard<'__mockall_lt, Expectations #tg>)
                     -> Self
                 {
                     __mockall_guard.expect(); // Drop the &Expectation
@@ -1547,7 +1545,7 @@ impl ToTokens for GenericExpectationGuard<'_> {
             /// protected by a Mutex guard.  Useful for mocking static
             /// methods.  Forwards accesses to an `Expectation` object.
             #v struct ExpectationGuard #e_ig #e_wc{
-                guard: MutexGuard<'__mockall_lt, GenericExpectations>,
+                guard: ::std::sync::MutexGuard<'__mockall_lt, GenericExpectations>,
                 i: usize,
                 _phantom: ::std::marker::PhantomData<(#(#fn_params,)*)>,
             }
@@ -1558,20 +1556,20 @@ impl ToTokens for GenericExpectationGuard<'_> {
                 // Should only be called from the mockall_derive generated
                 // code
                 #[doc(hidden)]
-                #v fn new(mut __mockall_guard: MutexGuard<'__mockall_lt, GenericExpectations>)
+                #v fn new(mut __mockall_guard: ::std::sync::MutexGuard<'__mockall_lt, GenericExpectations>)
                     -> Self
                 {
                     let __mockall_ee: &mut Expectations #tg =
                         __mockall_guard.store.entry(
                             ::mockall::Key::new::#keyid()
                         ).or_insert_with(||
-                            Box::new(Expectations #tbf ::new()))
+                            ::std::boxed::Box::new(Expectations #tbf ::new()))
                         .downcast_mut()
                         .unwrap();
                     __mockall_ee.expect();    // Drop the &Expectation
                     let __mockall_i = __mockall_ee.0.len() - 1;
                     ExpectationGuard{guard: __mockall_guard, i: __mockall_i,
-                        _phantom: ::std::marker::PhantomData}
+                        _phantom: ::core::marker::PhantomData}
                 }
 
                 #common_methods
@@ -1631,8 +1629,8 @@ impl ToTokens for Context<'_> {
                 // Prevent "unused type parameter" errors
                 // Surprisingly, PhantomData<Fn(generics)> is Send even if
                 // generics are not, unlike PhantomData<generics>
-                _phantom: ::std::marker::PhantomData<
-                    Box<dyn Fn(#ctx_fn_params) + ::std::marker::Send>
+                _phantom: ::core::marker::PhantomData<
+                    ::std::boxed::Box<dyn ::core::ops::Fn(#ctx_fn_params) + ::core::marker::Send>
                 >
             }
             impl #ty_ig Context #ty_tg #ty_wc {
@@ -1643,11 +1641,12 @@ impl ToTokens for Context<'_> {
                 }
                 #[doc(hidden)]
                 #v fn do_checkpoint() {
-                    let __mockall_timeses = get_expectations()
-                        .lock()
-                        .unwrap()
-                        .checkpoint()
-                        .collect::<Vec<_>>();
+                    let __mockall_timeses = ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                        get_expectations()
+                            .lock()
+                            .unwrap()
+                            .checkpoint()
+                    );
                 }
 
                 /// Create a new expectation for this method.
@@ -1658,12 +1657,12 @@ impl ToTokens for Context<'_> {
                     ExpectationGuard::new(get_expectations().lock().unwrap())
                 }
             }
-            impl #ty_ig Default for Context #ty_tg #ty_wc {
+            impl #ty_ig ::core::default::Default for Context #ty_tg #ty_wc {
                 fn default() -> Self {
-                    Context {_phantom: std::marker::PhantomData}
+                    Context {_phantom: ::core::marker::PhantomData}
                 }
             }
-            impl #ty_ig Drop for Context #ty_tg #ty_wc {
+            impl #ty_ig ::core::ops::Drop for Context #ty_tg #ty_wc {
                 fn drop(&mut self) {
                     if ! ::std::thread::panicking() {
                         // Verify expectations are satisfied
@@ -1708,7 +1707,7 @@ impl ToTokens for Matcher<'_> {
             quote!(())
         } else {
             self.f.predty.iter()
-            .map(|t| quote!(Box<dyn #hrtb ::mockall::Predicate<#t> + ::std::marker::Send>,))
+            .map(|t| quote!(::std::boxed::Box<dyn #hrtb ::mockall::Predicate<#t> + ::core::marker::Send>,))
             .collect::<TokenStream>()
         };
         let predty = &self.f.predty;
@@ -1716,14 +1715,14 @@ impl ToTokens for Matcher<'_> {
         let predmatches_body = if self.f.concretize {
             quote!()
         } else {
-            quote!(Matcher::Pred(__mockall_pred) => [#pred_matches].iter().all(|__mockall_x| *__mockall_x),)
+            quote!(Matcher::Pred(__mockall_pred) => ::core::iter::Iterator::all(&mut [#pred_matches].iter(), |__mockall_x| *__mockall_x),)
         };
         let preddbg_body = if self.f.concretize {
             quote!()
         } else {
             quote!(
                 Matcher::Pred(__mockall_p) => {
-                    write!(__mockall_fmt, #braces,
+                    ::core::write!(__mockall_fmt, #braces,
                         #(__mockall_p.#indices,)*)
                 }
             )
@@ -1731,14 +1730,14 @@ impl ToTokens for Matcher<'_> {
         quote!(
             enum Matcher #ig #wc {
                 Always,
-                Func(Box<dyn #hrtb Fn(#( #refpredty, )*) -> bool + ::std::marker::Send>),
+                Func(::std::boxed::Box<dyn #hrtb ::core::ops::Fn(#( #refpredty, )*) -> bool + ::core::marker::Send>),
                 // Version of Matcher::Func for closures that aren't Send
-                FuncSt(::mockall::Fragile<Box<dyn #hrtb Fn(#( #refpredty, )*) -> bool>>),
-                Pred(Box<(#preds)>),
+                FuncSt(::mockall::Fragile<::std::boxed::Box<dyn #hrtb ::core::ops::Fn(#( #refpredty, )*) -> bool>>),
+                Pred(::std::boxed::Box<(#preds)>),
                 // Prevent "unused type parameter" errors
                 // Surprisingly, PhantomData<Fn(generics)> is Send even if
                 // generics are not, unlike PhantomData<generics>
-                _Phantom(Box<dyn Fn(#(#fn_params,)*) + ::std::marker::Send>)
+                _Phantom(::std::boxed::Box<dyn ::core::ops::Fn(#(#fn_params,)*) + ::core::marker::Send>)
             }
             impl #ig Matcher #tg #wc {
                 #[allow(clippy::ptr_arg)]
@@ -1756,21 +1755,21 @@ impl ToTokens for Matcher<'_> {
                 }
             }
 
-            impl #ig Default for Matcher #tg #wc {
+            impl #ig ::core::default::Default for Matcher #tg #wc {
                 #[allow(unused_variables)]
                 fn default() -> Self {
                     Matcher::Always
                 }
             }
 
-            impl #ig ::std::fmt::Display for Matcher #tg #wc {
-                fn fmt(&self, __mockall_fmt: &mut ::std::fmt::Formatter<'_>)
-                    -> ::std::fmt::Result
+            impl #ig ::core::fmt::Display for Matcher #tg #wc {
+                fn fmt(&self, __mockall_fmt: &mut ::core::fmt::Formatter<'_>)
+                    -> ::core::fmt::Result
                 {
                     match self {
-                        Matcher::Always => write!(__mockall_fmt, "<anything>"),
-                        Matcher::Func(_) => write!(__mockall_fmt, "<function>"),
-                        Matcher::FuncSt(_) => write!(__mockall_fmt, "<single threaded function>"),
+                        Matcher::Always => ::core::write!(__mockall_fmt, "<anything>"),
+                        Matcher::Func(_) => ::core::write!(__mockall_fmt, "<function>"),
+                        Matcher::FuncSt(_) => ::core::write!(__mockall_fmt, "<single threaded function>"),
                         #preddbg_body
                         _ => unreachable!(),
                     }
@@ -1800,27 +1799,27 @@ impl ToTokens for RefRfunc<'_> {
 
         quote!(
             enum Rfunc #ig #wc {
-                Default(Option<#owned_output>),
+                Default(::core::option::Option<#owned_output>),
                 Const(#owned_output),
                 // Prevent "unused type parameter" errors Surprisingly,
                 // PhantomData<Fn(generics)> is Send even if generics are not,
                 // unlike PhantomData<generics>
-                _Phantom(Mutex<Box<dyn Fn(#(#fn_params,)*) + ::std::marker::Send>>)
+                _Phantom(::std::sync::Mutex<::std::boxed::Box<dyn ::core::ops::Fn(#(#fn_params,)*) + ::core::marker::Send>>)
             }
 
             impl #ig  Rfunc #tg #wc {
                 fn call #lg (&self)
-                    -> std::result::Result<&#owned_output, &'static str>
+                    -> ::core::result::Result<&#owned_output, &'static str>
                 {
                     match self {
-                        Rfunc::Default(Some(ref __mockall_o)) => {
-                            ::std::result::Result::Ok(__mockall_o)
+                        Rfunc::Default(::core::option::Option::Some(ref __mockall_o)) => {
+                            ::core::result::Result::Ok(__mockall_o)
                         },
-                        Rfunc::Default(None) => {
-                            Err(#default_err_msg)
+                        Rfunc::Default(::core::option::Option::None) => {
+                            ::core::result::Result::Err(#default_err_msg)
                         },
                         Rfunc::Const(ref __mockall_o) => {
-                            ::std::result::Result::Ok(__mockall_o)
+                            ::core::result::Result::Ok(__mockall_o)
                         },
                         Rfunc::_Phantom(_) => unreachable!()
                     }
@@ -1828,7 +1827,7 @@ impl ToTokens for RefRfunc<'_> {
             }
 
             #[allow(single_use_lifetimes)]
-            impl #ig std::default::Default for Rfunc #tg #wc
+            impl #ig ::core::default::Default for Rfunc #tg #wc
             {
                 fn default() -> Self {
                     use ::mockall::ReturnDefault;
@@ -1864,54 +1863,54 @@ impl ToTokens for RefMutRfunc<'_> {
         quote!(
             #[allow(clippy::unused_unit)]
             enum Rfunc #ig #wc {
-                Default(Option<#owned_output>),
-                Mut((Box<dyn FnMut(#(#argty, )*) -> #owned_output + ::std::marker::Send + ::std::marker::Sync>),
-                    Option<#owned_output>),
+                Default(::core::option::Option<#owned_output>),
+                Mut((::std::boxed::Box<dyn ::core::ops::FnMut(#(#argty, )*) -> #owned_output + ::core::marker::Send + ::core::marker::Sync>),
+                    ::core::option::Option<#owned_output>),
                 // Version of Rfunc::Mut for closures that aren't Send
                 MutSt((::mockall::Fragile<
-                           Box<dyn FnMut(#(#argty, )*) -> #owned_output >>
-                       ), Option<#owned_output>
+                           ::std::boxed::Box<dyn ::core::ops::FnMut(#(#argty, )*) -> #owned_output >>
+                       ), ::core::option::Option<#owned_output>
                 ),
                 Var(#owned_output),
                 // Prevent "unused type parameter" errors Surprisingly,
                 // PhantomData<Fn(generics)> is Send even if generics are not,
                 // unlike PhantomData<generics>
-                _Phantom(Mutex<Box<dyn Fn(#(#fn_params,)*) + ::std::marker::Send>>)
+                _Phantom(::std::sync::Mutex<::std::boxed::Box<dyn ::core::ops::Fn(#(#fn_params,)*) + ::core::marker::Send>>)
             }
 
             impl #ig  Rfunc #tg #wc {
                 fn call_mut #lg (&mut self, #(#argnames: #argty, )*)
-                    -> std::result::Result<#output, &'static str>
+                    -> ::core::result::Result<#output, &'static str>
                 {
                     match self {
-                        Rfunc::Default(Some(ref mut __mockall_o)) => {
-                            ::std::result::Result::Ok(__mockall_o)
+                        Rfunc::Default(::core::option::Option::Some(ref mut __mockall_o)) => {
+                            ::core::result::Result::Ok(__mockall_o)
                         },
-                        Rfunc::Default(None) => {
-                            Err(#default_err_msg)
+                        Rfunc::Default(::core::option::Option::None) => {
+                            ::core::result::Result::Err(#default_err_msg)
                         },
                         Rfunc::Mut(ref mut __mockall_f, ref mut __mockall_o) =>
                         {
-                            *__mockall_o = Some(__mockall_f(#(#argnames, )*));
-                            if let Some(ref mut __mockall_o2) = __mockall_o {
-                                ::std::result::Result::Ok(__mockall_o2)
+                            *__mockall_o = ::core::option::Option::Some(__mockall_f(#(#argnames, )*));
+                            if let ::core::option::Option::Some(ref mut __mockall_o2) = __mockall_o {
+                                ::core::result::Result::Ok(__mockall_o2)
                             } else {
                                 unreachable!()
                             }
                         },
                         Rfunc::MutSt(ref mut __mockall_f, ref mut __mockall_o)=>
                         {
-                            *__mockall_o = Some((__mockall_f.get_mut())(
+                            *__mockall_o = ::core::option::Option::Some((__mockall_f.get_mut())(
                                     #(#argnames, )*)
                             );
-                            if let Some(ref mut __mockall_o2) = __mockall_o {
-                                ::std::result::Result::Ok(__mockall_o2)
+                            if let ::core::option::Option::Some(ref mut __mockall_o2) = __mockall_o {
+                                ::core::result::Result::Ok(__mockall_o2)
                             } else {
                                 unreachable!()
                             }
                         },
                         Rfunc::Var(ref mut __mockall_o) => {
-                            ::std::result::Result::Ok(__mockall_o)
+                            ::core::result::Result::Ok(__mockall_o)
                         },
                         Rfunc::_Phantom(_) => unreachable!()
                     }
@@ -1919,7 +1918,7 @@ impl ToTokens for RefMutRfunc<'_> {
             }
 
             #[allow(single_use_lifetimes)]
-            impl #ig std::default::Default for Rfunc #tg #wc
+            impl #ig ::core::default::Default for Rfunc #tg #wc
             {
                 fn default() -> Self {
                     use ::mockall::ReturnDefault;
@@ -1951,25 +1950,25 @@ impl ToTokens for StaticRfunc<'_> {
                 // Indicates that a `return_once` expectation has already
                 // returned
                 Expired,
-                Mut(Box<dyn #hrtb FnMut(#(#argty, )*) -> #output + ::std::marker::Send>),
+                Mut(::std::boxed::Box<dyn #hrtb ::core::ops::FnMut(#(#argty, )*) -> #output + ::core::marker::Send>),
                 // Version of Rfunc::Mut for closures that aren't Send
                 MutSt(::mockall::Fragile<
-                    Box<dyn #hrtb FnMut(#(#argty, )*) -> #output >>
+                    ::std::boxed::Box<dyn #hrtb ::core::ops::FnMut(#(#argty, )*) -> #output >>
                 ),
-                Once(Box<dyn #hrtb FnOnce(#(#argty, )*) -> #output + ::std::marker::Send>),
+                Once(::std::boxed::Box<dyn #hrtb ::core::ops::FnOnce(#(#argty, )*) -> #output + ::core::marker::Send>),
                 // Version of Rfunc::Once for closure that aren't Send
                 OnceSt(::mockall::Fragile<
-                    Box<dyn #hrtb FnOnce(#(#argty, )*) -> #output>>
+                    ::std::boxed::Box<dyn #hrtb ::core::ops::FnOnce(#(#argty, )*) -> #output>>
                 ),
                 // Prevent "unused type parameter" errors Surprisingly,
                 // PhantomData<Fn(generics)> is Send even if generics are not,
                 // unlike PhantomData<generics>
-                _Phantom(Box<dyn Fn(#(#fn_params,)*) + ::std::marker::Send>)
+                _Phantom(::std::boxed::Box<dyn ::core::ops::Fn(#(#fn_params,)*) + ::core::marker::Send>)
             }
 
             impl #ig  Rfunc #tg #wc {
                 fn call_mut #lg (&mut self, #( #argnames: #argty, )* )
-                    -> std::result::Result<#output, &'static str>
+                    -> ::core::result::Result<#output, &'static str>
                 {
                     match self {
                         Rfunc::Default => {
@@ -1978,26 +1977,26 @@ impl ToTokens for StaticRfunc<'_> {
                                 ::return_default()
                         },
                         Rfunc::Expired => {
-                            Err("called twice, but it returns by move")
+                            ::core::result::Result::Err("called twice, but it returns by move")
                         },
                         Rfunc::Mut(__mockall_f) => {
-                            ::std::result::Result::Ok(__mockall_f( #(#argnames, )* ))
+                            ::core::result::Result::Ok(__mockall_f( #(#argnames, )* ))
                         },
                         Rfunc::MutSt(__mockall_f) => {
-                            ::std::result::Result::Ok((__mockall_f.get_mut())(#(#argnames,)*))
+                            ::core::result::Result::Ok((__mockall_f.get_mut())(#(#argnames,)*))
                         },
                         Rfunc::Once(_) => {
                             if let Rfunc::Once(mut __mockall_f) =
-                                mem::replace(self, Rfunc::Expired) {
-                                ::std::result::Result::Ok(__mockall_f( #(#argnames, )* ))
+                                ::core::mem::replace(self, Rfunc::Expired) {
+                                ::core::result::Result::Ok(__mockall_f( #(#argnames, )* ))
                             } else {
                                 unreachable!()
                             }
                         },
                         Rfunc::OnceSt(_) => {
                             if let Rfunc::OnceSt(mut __mockall_f) =
-                                mem::replace(self, Rfunc::Expired) {
-                                ::std::result::Result::Ok((__mockall_f.into_inner())(#(#argnames,)*))
+                                ::core::mem::replace(self, Rfunc::Expired) {
+                                ::core::result::Result::Ok((__mockall_f.into_inner())(#(#argnames,)*))
                             } else {
                                 unreachable!()
                             }
@@ -2008,7 +2007,7 @@ impl ToTokens for StaticRfunc<'_> {
             }
 
             #[allow(single_use_lifetimes)]
-            impl #ig std::default::Default for Rfunc #tg #wc
+            impl #ig ::core::default::Default for Rfunc #tg #wc
             {
                 fn default() -> Self {
                     Rfunc::Default
@@ -2052,9 +2051,9 @@ impl ToTokens for RefExpectation<'_> {
                 #v fn call #lg (&self, #(#argnames: #argty, )*) -> #output
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
-                    self.common.call(|| std::format!(#desc_fmt, #desc_args));
+                    self.common.call(|| ::std::format!(#desc_fmt, #desc_args));
                     self.rfunc.call().unwrap_or_else(|m| {
-                        let desc = std::format!(
+                        let desc = ::std::format!(
                             "{}", self.common.matcher.lock().unwrap());
                         panic!("{}: Expectation({}) {}", #funcname, desc,
                             m);
@@ -2072,12 +2071,12 @@ impl ToTokens for RefExpectation<'_> {
                 #common_methods
             }
             #[allow(single_use_lifetimes)]
-            impl #ig Default for Expectation #tg #wc
+                impl #ig ::core::default::Default for Expectation #tg #wc
             {
                 fn default() -> Self {
                     Expectation {
-                        common: Common::default(),
-                        rfunc: Rfunc::default()
+                        common: ::core::default::Default::default(),
+                        rfunc: ::core::default::Default::default()
                     }
                 }
             }
@@ -2118,8 +2117,8 @@ impl ToTokens for RefMutExpectation<'_> {
                     -> &mut #owned_output
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
-                    self.common.call(|| std::format!(#desc_fmt, #desc_args));
-                    let desc = std::format!(
+                    self.common.call(|| ::std::format!(#desc_fmt, #desc_args));
+                    let desc = ::std::format!(
                         "{}", self.common.matcher.lock().unwrap());
                     self.rfunc.call_mut(#(#argnames, )*).unwrap_or_else(|m| {
                             panic!("{}: Expectation({}) {}", #funcname, desc,
@@ -2141,9 +2140,12 @@ impl ToTokens for RefMutExpectation<'_> {
                 /// reference.
                 #v fn returning<MockallF>(&mut self, __mockall_f: MockallF)
                     -> &mut Self
-                    where MockallF: FnMut(#(#argty, )*) -> #owned_output + ::std::marker::Send + ::std::marker::Sync + 'static
+                    where MockallF: ::core::ops::FnMut(#(#argty, )*) -> #owned_output
+                        + ::core::marker::Send
+                        + ::core::marker::Sync
+                        + 'static
                 {
-                    self.rfunc = Rfunc::Mut(Box::new(__mockall_f), None);
+                    self.rfunc = Rfunc::Mut(::std::boxed::Box::new(__mockall_f), ::core::option::Option::None);
                     self
                 }
 
@@ -2151,22 +2153,22 @@ impl ToTokens for RefMutExpectation<'_> {
                 /// Can be used when the argument or return type isn't `Send`.
                 #v fn returning_st<MockallF>(&mut self, __mockall_f: MockallF)
                     -> &mut Self
-                    where MockallF: FnMut(#(#argty, )*) -> #owned_output + 'static
+                    where MockallF: ::core::ops::FnMut(#(#argty, )*) -> #owned_output + 'static
                 {
                     self.rfunc = Rfunc::MutSt(
-                        ::mockall::Fragile::new(Box::new(__mockall_f)), None);
+                        ::mockall::Fragile::new(::std::boxed::Box::new(__mockall_f)), ::core::option::Option::None);
                     self
                 }
 
                 #common_methods
             }
             #[allow(single_use_lifetimes)]
-            impl #ig Default for Expectation #tg #wc
+            impl #ig ::core::default::Default for Expectation #tg #wc
             {
                 fn default() -> Self {
                     Expectation {
-                        common: Common::default(),
-                        rfunc: Rfunc::default()
+                        common: ::core::default::Default::default(),
+                        rfunc: ::core::default::Default::default()
                     }
                 }
             }
@@ -2198,7 +2200,7 @@ impl ToTokens for StaticExpectation<'_> {
             /// This is the type returned by the `expect_*` methods.
             #v struct Expectation #ig #wc {
                 common: Common #common_tg,
-                rfunc: Mutex<Rfunc #tg>,
+                rfunc: ::std::sync::Mutex<Rfunc #tg>,
             }
 
             #[allow(clippy::unused_unit)]
@@ -2208,10 +2210,10 @@ impl ToTokens for StaticExpectation<'_> {
                 #v fn call #lg (&self, #(#argnames: #argty, )* ) -> #output
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
-                    self.common.call(|| std::format!(#desc_fmt, #desc_args));
+                    self.common.call(|| ::std::format!(#desc_fmt, #desc_args));
                     self.rfunc.lock().unwrap().call_mut(#(#argnames, )*)
                         .unwrap_or_else(|message| {
-                            let desc = std::format!(
+                            let desc = ::std::format!(
                                 "{}", self.common.matcher.lock().unwrap());
                             panic!("{}: Expectation({}) {}", #funcname, desc,
                                    message);
@@ -2231,7 +2233,10 @@ impl ToTokens for StaticExpectation<'_> {
                 #v fn return_const<MockallOutput>(&mut self,
                     __mockall_c: MockallOutput)
                     -> &mut Self
-                    where MockallOutput: Clone + Into<#output> + ::std::marker::Send + 'static
+                    where MockallOutput: ::core::clone::Clone
+                        + ::core::convert::Into<#output>
+                        + ::core::marker::Send
+                        + 'static
                 {
                     self.returning(move |#(#argnames, )*| __mockall_c.clone().into())
                 }
@@ -2255,7 +2260,9 @@ impl ToTokens for StaticExpectation<'_> {
                 #v fn return_const_st<MockallOutput>(&mut self,
                     __mockall_c: MockallOutput)
                     -> &mut Self
-                    where MockallOutput: Clone + Into<#output> + 'static
+                    where MockallOutput: ::core::clone::Clone
+                        + ::core::convert::Into<#output>
+                        + 'static
                 {
                     self.returning_st(move |#(#argnames, )*| __mockall_c.clone().into())
                 }
@@ -2266,13 +2273,13 @@ impl ToTokens for StaticExpectation<'_> {
                 /// method multiple times.
                 #v fn return_once<MockallF>(&mut self, __mockall_f: MockallF)
                     -> &mut Self
-                    where MockallF: #hrtb FnOnce(#(#argty, )*)
-                                    -> #output + ::std::marker::Send + 'static
+                    where MockallF: #hrtb ::core::ops::FnOnce(#(#argty, )*)
+                                    -> #output + ::core::marker::Send + 'static
                 {
                     {
                         let mut __mockall_guard = self.rfunc.lock().unwrap();
                         *__mockall_guard.deref_mut() =
-                            Rfunc::Once(Box::new(__mockall_f));
+                            Rfunc::Once(::std::boxed::Box::new(__mockall_f));
                     }
                     self
                 }
@@ -2287,13 +2294,13 @@ impl ToTokens for StaticExpectation<'_> {
                 /// than once.
                 #v fn return_once_st<MockallF>(&mut self, __mockall_f:
                                                   MockallF) -> &mut Self
-                    where MockallF: #hrtb FnOnce(#(#argty, )*)
+                    where MockallF: #hrtb ::core::ops::FnOnce(#(#argty, )*)
                                     -> #output + 'static
                 {
                     {
                         let mut __mockall_guard = self.rfunc.lock().unwrap();
                         *__mockall_guard.deref_mut() = Rfunc::OnceSt(
-                            ::mockall::Fragile::new(Box::new(__mockall_f)));
+                            ::mockall::Fragile::new(::std::boxed::Box::new(__mockall_f)));
                     }
                     self
                 }
@@ -2303,13 +2310,13 @@ impl ToTokens for StaticExpectation<'_> {
                 /// closure by value.
                 #v fn returning<MockallF>(&mut self, __mockall_f: MockallF)
                     -> &mut Self
-                    where MockallF: #hrtb FnMut(#(#argty, )*)
-                                    -> #output + ::std::marker::Send + 'static
+                    where MockallF: #hrtb ::core::ops::FnMut(#(#argty, )*)
+                                    -> #output + ::core::marker::Send + 'static
                 {
                     {
                         let mut __mockall_guard = self.rfunc.lock().unwrap();
                         *__mockall_guard.deref_mut() =
-                            Rfunc::Mut(Box::new(__mockall_f));
+                            Rfunc::Mut(::std::boxed::Box::new(__mockall_f));
                     }
                     self
                 }
@@ -2322,13 +2329,13 @@ impl ToTokens for StaticExpectation<'_> {
                 /// method.
                 #v fn returning_st<MockallF>(&mut self, __mockall_f: MockallF)
                     -> &mut Self
-                    where MockallF: #hrtb FnMut(#(#argty, )*)
+                    where MockallF: #hrtb ::core::ops::FnMut(#(#argty, )*)
                                     -> #output + 'static
                 {
                     {
                         let mut __mockall_guard = self.rfunc.lock().unwrap();
                         *__mockall_guard.deref_mut() = Rfunc::MutSt(
-                            ::mockall::Fragile::new(Box::new(__mockall_f)));
+                            ::mockall::Fragile::new(::std::boxed::Box::new(__mockall_f)));
                     }
                     self
                 }
@@ -2336,12 +2343,12 @@ impl ToTokens for StaticExpectation<'_> {
                 #common_methods
             }
             #[allow(single_use_lifetimes)]
-            impl #ig Default for Expectation #tg #wc
+            impl #ig ::core::default::Default for Expectation #tg #wc
             {
                 fn default() -> Self {
                     Expectation {
-                        common: Common::default(),
-                        rfunc: Mutex::new(Rfunc::default())
+                        common: ::core::default::Default::default(),
+                        rfunc: ::std::sync::Mutex::new(::core::default::Default::default())
                     }
                 }
             }
@@ -2377,8 +2384,9 @@ impl ToTokens for RefExpectations<'_> {
                     -> #output
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
-                    let __mockall_e = self.0.iter()
-                        .find(|__mockall_e|
+                    let __mockall_e = ::core::iter::Iterator::find(
+                        &mut self.0.iter(),
+                        |__mockall_e|
                               __mockall_e.matches(#(#predexprs, )*) &&
                               (!__mockall_e.is_done() || self.0.len() == 1))
                         .unwrap_or_else(|| panic!(#no_match_msg));
@@ -2419,8 +2427,9 @@ impl ToTokens for RefMutExpectations<'_> {
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
                     let __mockall_n = self.0.len();
-                    let __mockall_e = self.0.iter_mut()
-                        .find(|__mockall_e|
+                    let __mockall_e = ::core::iter::Iterator::find(
+                        &mut self.0.iter_mut(),
+                        |__mockall_e|
                               __mockall_e.matches(#(#predexprs, )*) &&
                               (!__mockall_e.is_done() || __mockall_n == 1))
                         .unwrap_or_else(|| panic!(#no_match_msg));
@@ -2460,8 +2469,9 @@ impl ToTokens for StaticExpectations<'_> {
                     -> #output
                 {
                     use ::mockall::{ViaDebug, ViaNothing};
-                    let __mockall_e = self.0.iter()
-                        .find(|__mockall_e|
+                    let __mockall_e = ::core::iter::Iterator::find(
+                        &mut self.0.iter(),
+                        |__mockall_e|
                               __mockall_e.matches(#(#predexprs, )*) &&
                               (!__mockall_e.is_done() || self.0.len() == 1))
                         .unwrap_or_else(|| panic!(#no_match_msg));
@@ -2495,21 +2505,21 @@ impl ToTokens for GenericExpectations<'_> {
             #[doc(hidden)]
             #[derive(Default)]
             #v struct GenericExpectations{
-                store: std::collections::hash_map::HashMap<::mockall::Key,
-                               Box<dyn ::mockall::AnyExpectations>>
+                store: ::std::collections::hash_map::HashMap<::mockall::Key,
+                               ::std::boxed::Box<dyn ::mockall::AnyExpectations>>
             }
             impl GenericExpectations {
                 /// Verify that all current expectations are satisfied and clear
                 /// them.  This applies to all sets of generic parameters!
                 #v fn checkpoint(&mut self) ->
-                    std::collections::hash_map::Drain<::mockall::Key,
-                               Box<dyn ::mockall::AnyExpectations>>
+                    ::std::collections::hash_map::Drain<::mockall::Key,
+                               ::std::boxed::Box<dyn ::mockall::AnyExpectations>>
                 {
                     self.store.drain()
                 }
 
                 #v fn new() -> Self {
-                    Self::default()
+                    ::core::default::Default::default()
                 }
             }
             #ge
@@ -2571,7 +2581,7 @@ impl ToTokens for StaticGenericExpectations<'_> {
                 #v fn expect #ig (&mut self) -> &mut Expectation #tg #any_wc
                 {
                     self.store.entry(::mockall::Key::new::#keyid())
-                        .or_insert_with(|| Box::new(Expectations #tbf::new()))
+                        .or_insert_with(|| ::std::boxed::Box::new(Expectations #tbf::new()))
                         .downcast_mut::<Expectations #tg>()
                         .unwrap()
                         .expect()

@@ -206,9 +206,12 @@ fn concretize_args(gen: &Generics, sig: &Signature) ->
                             // Assume _ts is the generic type or we wouldn't be
                             // here
                             Some(quote!(
-                                &(0..#pat.len())
-                                .map(|__mockall_i| &#pat[__mockall_i] as &(dyn #newbound))
-                                .collect::<Vec<_>>()
+                                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                                    ::core::iter::Iterator::map(
+                                        0..#pat.len(),
+                                        |__mockall_i| &#pat[__mockall_i] as &(dyn #newbound)
+                                    )
+                                )
                             ))
                         } else {
                             Some(quote!(#pat))
@@ -328,7 +331,7 @@ fn declosurefy(gen: &Generics, args: &Punctuated<FnArg, Token![,]>) ->
             if let TypeParamBound::Trait(tb) = tpb {
                 let fident = &tb.path.segments.last().unwrap().ident;
                 if ["Fn", "FnMut", "FnOnce"].iter().any(|s| fident == *s) {
-                    let newty: Type = parse2(quote!(Box<dyn #bounds>)).unwrap();
+                    let newty: Type = parse2(quote!(::std::boxed::Box<dyn #bounds>)).unwrap();
                     let subst_ty: Type = parse2(quote!(#ident)).unwrap();
                     assert!(hm.insert(subst_ty, newty).is_none(),
                         "A generic parameter had two Fn bounds?");
@@ -434,7 +437,7 @@ fn declosurefy(gen: &Generics, args: &Punctuated<FnArg, Token![,]>) ->
                 if pat_is_self(pat) {
                     None
                 } else if hm.contains_key(&pt.ty) {
-                    Some(quote!(Box::new(#pat)))
+                    Some(quote!(::std::boxed::Box::new(#pat)))
                 } else {
                     Some(quote!(#pat))
                 }
@@ -466,9 +469,9 @@ fn deimplify(rt: &mut ReturnType) {
                 });
             let bounds = &tit.bounds;
             if needs_pin {
-                *ty = parse2(quote!(::std::pin::Pin<Box<dyn #bounds>>)).unwrap();
+                *ty = parse2(quote!(::core::pin::Pin<::std::boxed::Box<dyn #bounds>>)).unwrap();
             } else {
-                *ty = parse2(quote!(Box<dyn #bounds>)).unwrap();
+                *ty = parse2(quote!(::std::boxed::Box<dyn #bounds>)).unwrap();
             }
         }
     }
@@ -1654,8 +1657,8 @@ mod concretize_args {
     #[test]
     fn bystanders() {
         check_concretize(
-            quote!(fn foo<P: AsRef<Path>>(x: i32, p: P, y: &f64)),
-            &[quote!(x: i32), quote!(p: &(dyn AsRef<Path>)), quote!(y: &f64)],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path>>(x: i32, p: P, y: &f64)),
+            &[quote!(x: i32), quote!(p: &(dyn ::core::convert::AsRef<::std::path::Path>)), quote!(y: &f64)],
             &[quote!(x), quote!(&p), quote!(y)],
             &[quote!(x: i32), quote!(p: P), quote!(y: &f64)]
         );
@@ -1680,8 +1683,8 @@ mod concretize_args {
     #[test]
     fn multi_bounds() {
         check_concretize(
-            quote!(fn foo<P: AsRef<String> + AsMut<String>>(p: P)),
-            &[quote!(p: &(dyn AsRef<String> + AsMut<String>))],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::string::String> + ::core::convert::AsMut<::std::string::String>>(p: P)),
+            &[quote!(p: &(dyn ::core::convert::AsRef<::std::string::String> + ::core::convert::AsMut<::std::string::String>))],
             &[quote!(&p)],
             &[quote!(p: P)],
         );
@@ -1690,8 +1693,8 @@ mod concretize_args {
     #[test]
     fn mutable_reference_arg() {
         check_concretize(
-            quote!(fn foo<P: AsMut<Path>>(p: &mut P)),
-            &[quote!(p: &mut (dyn AsMut<Path>))],
+            quote!(fn foo<P: ::core::convert::AsMut<::std::path::Path>>(p: &mut P)),
+            &[quote!(p: &mut (dyn ::core::convert::AsMut<::std::path::Path>))],
             &[quote!(p)],
             &[quote!(p: &mut P)],
         );
@@ -1700,8 +1703,8 @@ mod concretize_args {
     #[test]
     fn mutable_reference_multi_bounds() {
         check_concretize(
-            quote!(fn foo<P: AsRef<String> + AsMut<String>>(p: &mut P)),
-            &[quote!(p: &mut (dyn AsRef<String> + AsMut<String>))],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::string::String> + ::core::convert::AsMut<::std::string::String>>(p: &mut P)),
+            &[quote!(p: &mut (dyn ::core::convert::AsRef<::std::string::String> + ::core::convert::AsMut<::std::string::String>))],
             &[quote!(p)],
             &[quote!(p: &mut P)]
         );
@@ -1710,8 +1713,8 @@ mod concretize_args {
     #[test]
     fn reference_arg() {
         check_concretize(
-            quote!(fn foo<P: AsRef<Path>>(p: &P)),
-            &[quote!(p: &(dyn AsRef<Path>))],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path>>(p: &P)),
+            &[quote!(p: &(dyn ::core::convert::AsRef<::std::path::Path>))],
             &[quote!(p)],
             &[quote!(p: &P)]
         );
@@ -1720,8 +1723,8 @@ mod concretize_args {
     #[test]
     fn simple() {
         check_concretize(
-            quote!(fn foo<P: AsRef<Path>>(p: P)),
-            &[quote!(p: &(dyn AsRef<Path>))],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path>>(p: P)),
+            &[quote!(p: &(dyn ::core::convert::AsRef<::std::path::Path>))],
             &[quote!(&p)],
             &[quote!(p: P)],
         );
@@ -1730,9 +1733,17 @@ mod concretize_args {
     #[test]
     fn slice() {
         check_concretize(
-            quote!(fn foo<P: AsRef<Path>>(p: &[P])),
-            &[quote!(p: &[&(dyn AsRef<Path>)])],
-            &[quote!(&(0..p.len()).map(|__mockall_i| &p[__mockall_i] as &(dyn AsRef<Path>)).collect::<Vec<_>>())],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path>>(p: &[P])),
+            &[quote!(p: &[&(dyn ::core::convert::AsRef<::std::path::Path>)])],
+            &[quote!(
+                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                    ::core::iter::Iterator::map(
+                        0..p.len(),
+                        |__mockall_i| &p[__mockall_i] as
+                            &(dyn ::core::convert::AsRef<::std::path::Path>)
+                    )
+                )
+            )],
             &[quote!(p: &[P])]
         );
     }
@@ -1740,9 +1751,18 @@ mod concretize_args {
     #[test]
     fn slice_with_multi_bounds() {
         check_concretize(
-            quote!(fn foo<P: AsRef<Path> + AsMut<String>>(p: &[P])),
-            &[quote!(p: &[&(dyn AsRef<Path> + AsMut<String>)])],
-            &[quote!(&(0..p.len()).map(|__mockall_i| &p[__mockall_i] as &(dyn AsRef<Path> + AsMut<String>)).collect::<Vec<_>>())],
+            quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path> + ::core::convert::AsMut<::std::string::String>>(p: &[P])),
+            &[quote!(p: &[&(dyn ::core::convert::AsRef<::std::path::Path> + ::core::convert::AsMut<::std::string::String>)])],
+            &[quote!(
+                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                    ::core::iter::Iterator::map(
+                        0..p.len(),
+                        |__mockall_i| &p[__mockall_i] as
+                            &(dyn ::core::convert::AsRef<::std::path::Path>
+                                + ::core::convert::AsMut<::std::string::String>)
+                    )
+                )
+            )],
             &[quote!(p: &[P])]
         );
     }
@@ -1750,8 +1770,8 @@ mod concretize_args {
     #[test]
     fn where_clause() {
         check_concretize(
-            quote!(fn foo<P>(p: P) where P: AsRef<Path>),
-            &[quote!(p: &(dyn AsRef<Path>))],
+            quote!(fn foo<P>(p: P) where P: ::core::convert::AsRef<::std::path::Path>),
+            &[quote!(p: &(dyn ::core::convert::AsRef<::std::path::Path>))],
             &[quote!(&p)],
             &[quote!(p: P)]
         );
@@ -1788,8 +1808,8 @@ mod declosurefy {
     fn bounds() {
         check_declosurefy(
             quote!(fn foo<F: Fn(u32) -> u32 + Send>(f: F)),
-            &[quote!(f: Box<dyn Fn(u32) -> u32 + Send>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn Fn(u32) -> u32 + Send>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1797,8 +1817,8 @@ mod declosurefy {
     fn r#fn() {
         check_declosurefy(
             quote!(fn foo<F: Fn(u32) -> u32>(f: F)),
-            &[quote!(f: Box<dyn Fn(u32) -> u32>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn Fn(u32) -> u32>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1806,8 +1826,8 @@ mod declosurefy {
     fn fn_mut() {
         check_declosurefy(
             quote!(fn foo<F: FnMut(u32) -> u32>(f: F)),
-            &[quote!(f: Box<dyn FnMut(u32) -> u32>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn FnMut(u32) -> u32>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1815,8 +1835,8 @@ mod declosurefy {
     fn fn_once() {
         check_declosurefy(
             quote!(fn foo<F: FnOnce(u32) -> u32>(f: F)),
-            &[quote!(f: Box<dyn FnOnce(u32) -> u32>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn FnOnce(u32) -> u32>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1824,8 +1844,8 @@ mod declosurefy {
     fn mutable_pattern() {
         check_declosurefy(
             quote!(fn foo<F: FnMut(u32) -> u32>(mut f: F)),
-            &[quote!(f: Box<dyn FnMut(u32) -> u32>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn FnMut(u32) -> u32>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1833,8 +1853,8 @@ mod declosurefy {
     fn where_clause() {
         check_declosurefy(
             quote!(fn foo<F>(f: F) where F: Fn(u32) -> u32),
-            &[quote!(f: Box<dyn Fn(u32) -> u32>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn Fn(u32) -> u32>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 
@@ -1842,8 +1862,8 @@ mod declosurefy {
     fn where_clause_with_bounds() {
         check_declosurefy(
             quote!(fn foo<F>(f: F) where F: Fn(u32) -> u32 + Send),
-            &[quote!(f: Box<dyn Fn(u32) -> u32 + Send>)],
-            &[quote!(Box::new(f))]
+            &[quote!(f: ::std::boxed::Box<dyn Fn(u32) -> u32 + Send>)],
+            &[quote!(::std::boxed::Box::new(f))]
         );
     }
 }
@@ -1890,7 +1910,7 @@ mod deimplify {
     fn impl_future() {
         check_deimplify(
             quote!(-> impl Future<Output=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Future<Output=i32>>>)
+            quote!(-> ::core::pin::Pin<::std::boxed::Box<dyn Future<Output=i32>>>)
         );
     }
 
@@ -1899,7 +1919,7 @@ mod deimplify {
     fn impl_future_reverse() {
         check_deimplify(
             quote!(-> impl Send + Future<Output=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Send + Future<Output=i32>>>)
+            quote!(-> ::core::pin::Pin<::std::boxed::Box<dyn Send + Future<Output=i32>>>)
         );
     }
 
@@ -1908,7 +1928,7 @@ mod deimplify {
     fn impl_stream() {
         check_deimplify(
             quote!(-> impl Stream<Item=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Stream<Item=i32>>>)
+            quote!(-> ::core::pin::Pin<::std::boxed::Box<dyn Stream<Item=i32>>>)
         );
     }
 
@@ -1916,7 +1936,7 @@ mod deimplify {
     fn impl_trait() {
         check_deimplify(
             quote!(-> impl Foo),
-            quote!(-> Box<dyn Foo>)
+            quote!(-> ::std::boxed::Box<dyn Foo>)
         );
     }
 
@@ -1925,7 +1945,7 @@ mod deimplify {
     fn impl_trait2() {
         check_deimplify(
             quote!(-> impl Foo + Send),
-            quote!(-> Box<dyn Foo + Send>)
+            quote!(-> ::std::boxed::Box<dyn Foo + Send>)
         );
     }
 }
@@ -1960,10 +1980,10 @@ mod deselfify {
     #[test]
     fn future() {
         check_deselfify(
-            quote!(Box<dyn Future<Output=Self>>),
+            quote!(::std::boxed::Box<dyn Future<Output=Self>>),
             quote!(Foo),
             quote!(),
-            quote!(Box<dyn Future<Output=Foo>>)
+            quote!(::std::boxed::Box<dyn Future<Output=Foo>>)
         );
     }
 
@@ -1980,10 +2000,10 @@ mod deselfify {
     #[test]
     fn trait_object() {
         check_deselfify(
-            quote!(Box<dyn Self>),
+            quote!(::std::boxed::Box<dyn Self>),
             quote!(Foo),
             quote!(),
-            quote!(Box<dyn Foo>)
+            quote!(::std::boxed::Box<dyn Foo>)
         );
     }
 
@@ -1991,10 +2011,10 @@ mod deselfify {
     #[test]
     fn trait_object2() {
         check_deselfify(
-            quote!(Box<dyn Self + Send>),
+            quote!(::std::boxed::Box<dyn Self + Send>),
             quote!(Foo),
             quote!(),
-            quote!(Box<dyn Foo + Send>)
+            quote!(::std::boxed::Box<dyn Foo + Send>)
         );
     }
 }
