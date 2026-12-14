@@ -108,7 +108,7 @@ impl Methods {
                     .doc(false)
                     .format();
                 quote!(#(#attrs)* #name: Default::default())
-            }).collect::<Vec<_>>()
+            }).collect::<std::vec::Vec<_>>()
     }
 
     fn field_definitions(&self, modname: &Ident) -> Vec<TokenStream> {
