@@ -18,8 +18,9 @@ struct std;
 struct core;
 
 #[mockall::automock]
-trait Foo {
+trait Foo {    
     fn foo(&self) -> u32;
+    fn bar() -> u32;
 }
 
 mockall::mock! {

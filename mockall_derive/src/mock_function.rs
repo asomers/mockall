@@ -69,7 +69,6 @@ fn destrify(ty: &mut Type) {
             }
         }
 
-        // TODO(Hygiene): why can't use absolute path for this Path ?
         let path_ty: TypePath = parse2(quote!(Path)).unwrap();
         let pathbuf_ty: Type = parse2(quote!(::std::path::PathBuf)).unwrap();
 
@@ -559,10 +558,10 @@ impl MockFunction {
                     #deref {
                         let __mockall_guard = #outer_mod_path::get_expectations()
                             .lock().unwrap();
-                        // Hygiene Note: need std, nor catch_unwind nor resume_unwind are available in core
                         ::std::panic::catch_unwind(::core::panic::AssertUnwindSafe(move ||  {
                             __mockall_guard.#call #tbf(#(#call_exprs,)*)
                         })).unwrap_or_else(|__mockall_e| {
+                            use ::core::iter::Iterator;
                             #outer_mod_path::get_expectations().clear_poison();
                             // Drain all expectations so other tests can run with a
                             // blank slate.  But ignore errors so we don't
@@ -599,6 +598,7 @@ impl MockFunction {
             quote!(
                 #(#attrs)*
                 {
+                    use ::core::iter::Iterator;
                     let __mockall_timeses = #inner_mod_ident::get_expectations().lock()
                         .unwrap()
                         .checkpoint()
@@ -868,7 +868,6 @@ impl MockFunction {
         };
         let matcher = &Matcher{f: self};
         let std_mutexguard = if self.is_static {
-            // Hygiene Note: need std, MutexGuard not available in core
             quote!(use ::std::sync::MutexGuard;)
         } else {
             quote!()
@@ -889,11 +888,7 @@ impl MockFunction {
                 use super::*;
                 use ::mockall::CaseTreeExt;
                 #std_mutexguard
-                // Hygiene Note: need std, Mutex not available in core
-                use ::std::{
-                    boxed::Box,
-                    ops::{DerefMut, Range},
-                };
+                use ::std::ops::{DerefMut, Range};
                 #rfunc
                 #matcher
                 #common
@@ -1073,7 +1068,6 @@ impl ToTokens for Common<'_> {
 
             impl #ig ::core::ops::Drop for Common #tg #wc {
                 fn drop(&mut self) {
-                    // Hygiene Note: std needed, thread not available in core
                     if !::std::thread::panicking() {
                         let desc = ::std::format!(
                             "{}", self.matcher.lock().unwrap());
@@ -1473,7 +1467,6 @@ impl ToTokens for ConcreteExpectationGuard<'_> {
         let (ei_ig, _, _) = e_generics.split_for_impl();
         let v = &self.f.privmod_vis;
         quote!(
-            // Hygiene Note: need std, Mutex not available in core
             #[doc(hidden)]
             #v fn get_expectations() -> &'static ::std::sync::Mutex<Expectations> {
                 static EXPECTATIONS:
@@ -1545,7 +1538,6 @@ impl ToTokens for GenericExpectationGuard<'_> {
         let tbf = tg.as_turbofish();
         let v = &self.f.privmod_vis;
         quote!(
-            // Hygiene Note: need std, nor Mutex, nor OnceLock are available in core
             #[doc(hidden)]
             #v fn get_expectations() -> &'static ::std::sync::Mutex<GenericExpectations> {
                 static CELL: ::std::sync::OnceLock<::std::sync::Mutex<GenericExpectations>> = ::std::sync::OnceLock::new();
@@ -1558,7 +1550,6 @@ impl ToTokens for GenericExpectationGuard<'_> {
             #v struct ExpectationGuard #e_ig #e_wc{
                 guard: ::std::sync::MutexGuard<'__mockall_lt, GenericExpectations>,
                 i: usize,
-                // Hygiene note: std needed, MutexGuard not available in core
                 _phantom: ::std::marker::PhantomData<(#(#fn_params,)*)>,
             }
 
@@ -1653,6 +1644,7 @@ impl ToTokens for Context<'_> {
                 }
                 #[doc(hidden)]
                 #v fn do_checkpoint() {
+                    use ::core::iter::Iterator;
                     let __mockall_timeses = get_expectations()
                         .lock()
                         .unwrap()
@@ -1675,7 +1667,6 @@ impl ToTokens for Context<'_> {
             }
             impl #ty_ig ::core::ops::Drop for Context #ty_tg #ty_wc {
                 fn drop(&mut self) {
-                    // Hygiene Note: std needed, thread not available in core
                     if ! ::std::thread::panicking() {
                         // Verify expectations are satisfied
                         Self::do_checkpoint();
@@ -1744,7 +1735,7 @@ impl ToTokens for Matcher<'_> {
                 Always,
                 Func(::std::boxed::Box<dyn #hrtb ::core::ops::Fn(#( #refpredty, )*) -> bool + ::core::marker::Send>),
                 // Version of Matcher::Func for closures that aren't Send
-                FuncSt(::mockall::Fragile<Box<dyn #hrtb ::core::ops::Fn(#( #refpredty, )*) -> bool>>),
+                FuncSt(::mockall::Fragile<::std::boxed::Box<dyn #hrtb ::core::ops::Fn(#( #refpredty, )*) -> bool>>),
                 Pred(::std::boxed::Box<(#preds)>),
                 // Prevent "unused type parameter" errors
                 // Surprisingly, PhantomData<Fn(generics)> is Send even if
@@ -2524,7 +2515,6 @@ impl ToTokens for GenericExpectations<'_> {
                 /// Verify that all current expectations are satisfied and clear
                 /// them.  This applies to all sets of generic parameters!
                 #v fn checkpoint(&mut self) ->
-                    // Hygiene Note: need std, hash_map not available not in core
                     ::std::collections::hash_map::Drain<::mockall::Key,
                                ::std::boxed::Box<dyn ::mockall::AnyExpectations>>
                 {

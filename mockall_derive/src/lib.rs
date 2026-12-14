@@ -206,6 +206,8 @@ fn concretize_args(gen: &Generics, sig: &Signature) ->
                             // Assume _ts is the generic type or we wouldn't be
                             // here
                             Some(quote!(
+                                // TODO(Hygiene): check in which case this code is generated and either
+                                // use ::core::iter::Iterator or use qualified trait syntax
                                 &(0..#pat.len())
                                 .map(|__mockall_i| &#pat[__mockall_i] as &(dyn #newbound))
                                 .collect::<::std::vec::Vec<_>>()
