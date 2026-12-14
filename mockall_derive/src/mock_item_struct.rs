@@ -25,7 +25,7 @@ fn phantom_default_inits(generics: &Generics) -> Vec<TokenStream> {
         let phident = format_ident!("_t{count}");
         match param {
             GenericParam::Const(_cp) => None,
-            _ => Some(quote!(#phident: ::std::marker::PhantomData)),
+            _ => Some(quote!(#phident: ::core::marker::PhantomData)),
         }
     }).collect()
 }
@@ -45,13 +45,13 @@ fn phantom_fields(generics: &Generics) -> Vec<TokenStream> {
                 }
                 let lifetime = &l.lifetime;
                 Some(
-                    quote!(#phident: ::std::marker::PhantomData<&#lifetime ()>)
+                    quote!(#phident: ::core::marker::PhantomData<&#lifetime ()>)
                 )
             },
             syn::GenericParam::Type(tp) => {
                 let ty = &tp.ident;
                 Some(
-                    quote!(#phident: ::std::marker::PhantomData<#ty>)
+                    quote!(#phident: ::core::marker::PhantomData<#ty>)
                 )
             },
             syn::GenericParam::Const(_) => None
@@ -150,9 +150,9 @@ impl MockItemStruct {
             let struct_name = &self.name;
             let struct_name_str = format!("{}", self.name);
             quote!(
-                impl #ig ::std::fmt::Debug for #struct_name #tg #wc {
-                    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>)
-                        -> ::std::result::Result<(), std::fmt::Error>
+                impl #ig ::core::fmt::Debug for #struct_name #tg #wc {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>)
+                        -> ::core::result::Result<(), core::fmt::Error>
                     {
                         f.debug_struct(#struct_name_str).finish()
                     }
@@ -337,7 +337,7 @@ impl ToTokens for MockItemStruct {
                 #(#field_definitions),*
             }
             #debug_impl
-            impl #ig ::std::default::Default for #struct_name #tg #wc {
+            impl #ig ::core::default::Default for #struct_name #tg #wc {
                 #[allow(clippy::default_trait_access)]
                 fn default() -> Self {
                     Self {
@@ -433,7 +433,7 @@ impl ToTokens for MockItemTraitImpl {
                 #(#field_definitions),*
             }
             #(#impl_attrs)*
-            impl #ig ::std::default::Default for #struct_name #tg #wc {
+            impl #ig ::core::default::Default for #struct_name #tg #wc {
                 fn default() -> Self {
                     Self {
                         #(#default_inits),*

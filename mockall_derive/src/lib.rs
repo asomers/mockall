@@ -466,7 +466,7 @@ fn deimplify(rt: &mut ReturnType) {
                 });
             let bounds = &tit.bounds;
             if needs_pin {
-                *ty = parse2(quote!(::std::pin::Pin<Box<dyn #bounds>>)).unwrap();
+                *ty = parse2(quote!(::core::pin::Pin<Box<dyn #bounds>>)).unwrap();
             } else {
                 *ty = parse2(quote!(Box<dyn #bounds>)).unwrap();
             }
@@ -1890,7 +1890,7 @@ mod deimplify {
     fn impl_future() {
         check_deimplify(
             quote!(-> impl Future<Output=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Future<Output=i32>>>)
+            quote!(-> ::core::pin::Pin<Box<dyn Future<Output=i32>>>)
         );
     }
 
@@ -1899,7 +1899,7 @@ mod deimplify {
     fn impl_future_reverse() {
         check_deimplify(
             quote!(-> impl Send + Future<Output=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Send + Future<Output=i32>>>)
+            quote!(-> ::core::pin::Pin<Box<dyn Send + Future<Output=i32>>>)
         );
     }
 
@@ -1908,7 +1908,7 @@ mod deimplify {
     fn impl_stream() {
         check_deimplify(
             quote!(-> impl Stream<Item=i32>),
-            quote!(-> ::std::pin::Pin<Box<dyn Stream<Item=i32>>>)
+            quote!(-> ::core::pin::Pin<Box<dyn Stream<Item=i32>>>)
         );
     }
 
