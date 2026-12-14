@@ -107,7 +107,7 @@ impl Methods {
                 let attrs = AttrFormatter::new(&meth.attrs)
                     .doc(false)
                     .format();
-                quote!(#(#attrs)* #name: Default::default())
+                quote!(#(#attrs)* #name: ::core::default::Default::default())
             }).collect::<::std::vec::Vec<_>>()
     }
 
@@ -176,7 +176,7 @@ impl MockItemStruct {
                 /// method.  The trait's `new` method can still be called
                 /// like `<MockX as TraitY>::new`
                 pub fn new() -> Self {
-                    Self::default()
+                    ::core::default::Default::default()
                 }
             )
         }
@@ -309,7 +309,7 @@ impl ToTokens for MockItemStruct {
                     .doc(false)
                     .format();
                 let fieldname = &ss.fieldname;
-                quote!(#(#attrs)* #fieldname: Default::default())
+                quote!(#(#attrs)* #fieldname: ::core::default::Default::default())
             }).collect::<Vec<_>>();
         default_inits.extend(self.methods.default_inits());
         default_inits.extend(self.phantom_default_inits());
