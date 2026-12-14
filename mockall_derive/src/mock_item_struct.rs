@@ -108,7 +108,7 @@ impl Methods {
                     .doc(false)
                     .format();
                 quote!(#(#attrs)* #name: Default::default())
-            }).collect::<std::vec::Vec<_>>()
+            }).collect::<::std::vec::Vec<_>>()
     }
 
     fn field_definitions(&self, modname: &Ident) -> Vec<TokenStream> {
@@ -152,7 +152,7 @@ impl MockItemStruct {
             quote!(
                 impl #ig ::core::fmt::Debug for #struct_name #tg #wc {
                     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>)
-                        -> ::core::result::Result<(), core::fmt::Error>
+                        -> ::core::result::Result<(), ::core::fmt::Error>
                     {
                         f.debug_struct(#struct_name_str).finish()
                     }
