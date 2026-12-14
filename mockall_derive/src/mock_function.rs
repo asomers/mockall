@@ -561,14 +561,16 @@ impl MockFunction {
                         ::std::panic::catch_unwind(::core::panic::AssertUnwindSafe(move ||  {
                             __mockall_guard.#call #tbf(#(#call_exprs,)*)
                         })).unwrap_or_else(|__mockall_e| {
-                            use ::core::iter::Iterator;
                             #outer_mod_path::get_expectations().clear_poison();
                             // Drain all expectations so other tests can run with a
                             // blank slate.  But ignore errors so we don't
                             // double-panic.
-                            let _ = #outer_mod_path::get_expectations()
-                                .lock()
-                                .map(|mut g| g.checkpoint().collect::<::std::vec::Vec<_>>());
+                            let _ = ::core::result::Result::map(
+                                #outer_mod_path::get_expectations().lock(),
+                                |mut g| ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                                    g.checkpoint()
+                                )
+                            );
                             ::std::panic::resume_unwind(__mockall_e);
                         })
                     }
@@ -598,11 +600,12 @@ impl MockFunction {
             quote!(
                 #(#attrs)*
                 {
-                    use ::core::iter::Iterator;
-                    let __mockall_timeses = #inner_mod_ident::get_expectations().lock()
-                        .unwrap()
-                        .checkpoint()
-                        .collect::<::std::vec::Vec<_>>();
+                    let __mockall_timeses = ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                        #inner_mod_ident::get_expectations()
+                            .lock()
+                            .unwrap()
+                            .checkpoint()
+                    );
                 }
             )
         } else {
@@ -867,11 +870,6 @@ impl MockFunction {
             Box::new(ConcreteExpectationGuard{f: self})
         };
         let matcher = &Matcher{f: self};
-        let std_mutexguard = if self.is_static {
-            quote!(use ::std::sync::MutexGuard;)
-        } else {
-            quote!()
-        };
         let inner_mod_ident = self.inner_mod_ident();
         let rfunc: Box<dyn ToTokens> = if self.return_ref {
             Box::new(RefRfunc{f: self})
@@ -887,7 +885,6 @@ impl MockFunction {
             pub mod #inner_mod_ident {
                 use super::*;
                 use ::mockall::CaseTreeExt;
-                #std_mutexguard
                 use ::std::ops::{DerefMut, Range};
                 #rfunc
                 #matcher
@@ -1644,12 +1641,12 @@ impl ToTokens for Context<'_> {
                 }
                 #[doc(hidden)]
                 #v fn do_checkpoint() {
-                    use ::core::iter::Iterator;
-                    let __mockall_timeses = get_expectations()
-                        .lock()
-                        .unwrap()
-                        .checkpoint()
-                        .collect::<::std::vec::Vec<_>>();
+                    let __mockall_timeses = ::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                        get_expectations()
+                            .lock()
+                            .unwrap()
+                            .checkpoint()
+                    );
                 }
 
                 /// Create a new expectation for this method.

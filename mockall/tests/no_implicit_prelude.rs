@@ -18,7 +18,7 @@ struct std;
 struct core;
 
 #[mockall::automock]
-trait Foo {    
+trait Foo {
     fn foo(&self) -> u32;
     fn bar() -> u32;
 }
@@ -29,6 +29,12 @@ mockall::mock! {
     }
 }
 
+#[mockall::automock]
+trait SliceFoo {
+    #[mockall::concretize]
+    fn foo<P: ::core::fmt::Debug>(&self, values: &[P]) -> u32;
+}
+
 #[test]
 fn test_foo() {
     let mut mock = MockFoo::new();
@@ -37,8 +43,24 @@ fn test_foo() {
 }
 
 #[test]
+fn test_bar() {
+    let ctx = MockFoo::bar_context();
+    ctx.expect().returning(|| 42);
+    ::std::assert_eq!(42, MockFoo::bar());
+}
+
+#[test]
 fn test_mock_macro() {
     let mut mock = MockBar::new();
     mock.expect_bar().return_const(42u32);
     ::std::assert_eq!(mock.bar(), 42);
+}
+
+#[test]
+fn concretized_slice() {
+    let mut mock = MockSliceFoo::new();
+
+    mock.expect_foo().return_const(42u32);
+
+    ::std::assert_eq!(mock.foo(&[1u32, 2, 3]), 42);
 }

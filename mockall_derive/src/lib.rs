@@ -206,11 +206,12 @@ fn concretize_args(gen: &Generics, sig: &Signature) ->
                             // Assume _ts is the generic type or we wouldn't be
                             // here
                             Some(quote!(
-                                // TODO(Hygiene): check in which case this code is generated and either
-                                // use ::core::iter::Iterator or use qualified trait syntax
-                                &(0..#pat.len())
-                                .map(|__mockall_i| &#pat[__mockall_i] as &(dyn #newbound))
-                                .collect::<::std::vec::Vec<_>>()
+                                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                                    ::core::iter::Iterator::map(
+                                        0..#pat.len(),
+                                        |__mockall_i| &#pat[__mockall_i] as &(dyn #newbound)
+                                    )
+                                )
                             ))
                         } else {
                             Some(quote!(#pat))
@@ -1734,7 +1735,15 @@ mod concretize_args {
         check_concretize(
             quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path>>(p: &[P])),
             &[quote!(p: &[&(dyn ::core::convert::AsRef<::std::path::Path>)])],
-            &[quote!(&(0..p.len()).map(|__mockall_i| &p[__mockall_i] as &(dyn ::core::convert::AsRef<::std::path::Path>)).collect::<::std::vec::Vec<_>>())],
+            &[quote!(
+                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                    ::core::iter::Iterator::map(
+                        0..p.len(),
+                        |__mockall_i| &p[__mockall_i] as
+                            &(dyn ::core::convert::AsRef<::std::path::Path>)
+                    )
+                )
+            )],
             &[quote!(p: &[P])]
         );
     }
@@ -1744,7 +1753,16 @@ mod concretize_args {
         check_concretize(
             quote!(fn foo<P: ::core::convert::AsRef<::std::path::Path> + ::core::convert::AsMut<::std::string::String>>(p: &[P])),
             &[quote!(p: &[&(dyn ::core::convert::AsRef<::std::path::Path> + ::core::convert::AsMut<::std::string::String>)])],
-            &[quote!(&(0..p.len()).map(|__mockall_i| &p[__mockall_i] as &(dyn ::core::convert::AsRef<::std::path::Path> + ::core::convert::AsMut<::std::string::String>)).collect::<::std::vec::Vec<_>>())],
+            &[quote!(
+                &::core::iter::Iterator::collect::<::std::vec::Vec<_>>(
+                    ::core::iter::Iterator::map(
+                        0..p.len(),
+                        |__mockall_i| &p[__mockall_i] as
+                            &(dyn ::core::convert::AsRef<::std::path::Path>
+                                + ::core::convert::AsMut<::std::string::String>)
+                    )
+                )
+            )],
             &[quote!(p: &[P])]
         );
     }

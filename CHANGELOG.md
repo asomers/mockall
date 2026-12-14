@@ -12,6 +12,9 @@ This project adheres to [Semantic Versioning](http://semver.org/).
   ([#691](https://github.com/asomers/mockall/pull/691))
 - Fixed `#[automock]` on methods whose closures use associated types.
   ([#692](https://github.com/asomers/mockall/pull/692))
+- Improve macro hygiene by fully qualifying library paths and trait method
+  calls in generated code.
+  ([#698](https://github.com/asomers/mockall/pull/698))
 
 ## [ 0.15.0 ] - 2026-06-28
 
