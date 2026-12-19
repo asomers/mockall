@@ -170,3 +170,43 @@ mod struct_spy {
         assert_eq!(a.plus(Money(3).into_spy()).value(), 3);
     }
 }
+
+#[allow(clippy::needless_arbitrary_self_type)]
+mod typed_receiver {
+    use super::*;
+
+    #[autospy]
+    trait Parcel {
+        fn open(self: Box<Self>) -> u32;
+        fn repack(self: Box<Self>, extra: u32) -> Self;
+        fn weigh(self: &Self, other: &Self) -> u32;
+    }
+
+    struct Real(u32);
+    impl Parcel for Real {
+        fn open(self: Box<Self>) -> u32 {
+            self.0
+        }
+        fn repack(self: Box<Self>, extra: u32) -> Self {
+            Real(self.0 + extra)
+        }
+        fn weigh(self: &Self, other: &Self) -> u32 {
+            self.0 + other.0
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = Box::new(SpyParcel::new(Real(1)));
+        assert_eq!(spy.weigh(&SpyParcel::new(Real(4))), 5);
+        assert_eq!(Box::new(spy.repack(2)).open(), 3);
+    }
+
+    #[test]
+    fn overrides() {
+        let mut spy = Box::new(SpyParcel::new(Real(1)));
+        spy.expect_open()
+            .return_const(9u32);
+        assert_eq!(spy.open(), 9);
+    }
+}

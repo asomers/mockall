@@ -633,8 +633,9 @@ impl MockFunction {
             };
             let real_args = argnames.iter().zip(call_argty.iter())
                 .map(|(argname, ty)| self.spy_real_arg(argname, ty));
+            let real = self.spy_real_receiver();
             let real_call = self.spy_output(quote!(
-                self.__mockall_real.#name(#(#real_args,)*) #await_token
+                #real.#name(#(#real_args,)*) #await_token
             ));
             let mock_call = quote!(
                 #deref #expectations.#call #tbf(#mock_args)
@@ -744,6 +745,26 @@ impl MockFunction {
     fn consumes_self(&self) -> bool {
         self.sig.receiver().is_some_and(|r| r.reference.is_none() &&
             (r.colon_token.is_none() || self.is_self(&r.ty)))
+    }
+
+    /// The object that a spy calls its real method on
+    fn spy_real_receiver(&self) -> TokenStream {
+        let real = quote!(self.__mockall_real);
+        let ty = match self.sig.receiver() {
+            Some(r) if r.colon_token.is_some() => &*r.ty,
+            _ => return real
+        };
+        match ty {
+            ty if self.is_self(ty) => real,
+            Type::Reference(tr) if self.is_self(&tr.elem) => real,
+            ty if self.holds_self(ty, "Box") =>
+                quote!(::std::boxed::Box::new(#real)),
+            _ => {
+                compile_error(ty.span(),
+                    "Mockall cannot spy on a method with this receiver.  It can only call the real method on `self`, `&self`, `&mut self`, and `self: Box<Self>`");
+                real
+            }
+        }
     }
 
     /// The argument that a spy passes to its real method.  Where the spy

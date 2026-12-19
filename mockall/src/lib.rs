@@ -1662,6 +1662,8 @@ pub use mockall_derive::mock;
 /// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
 ///   A return type may name it only as `Self`, `Option<Self>` or
 ///   `Result<Self, _>`.
+/// * The receiver must be `self`, `&self`, `&mut self` or
+///   `self: Box<Self>`.
 pub use mockall_derive::spy;
 
 /// Automatically generate spy types for traits and struct impls.
@@ -1757,6 +1759,8 @@ pub use mockall_derive::spy;
 /// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
 ///   A return type may name it only as `Self`, `Option<Self>` or
 ///   `Result<Self, _>`.
+/// * The receiver must be `self`, `&self`, `&mut self` or
+///   `self: Box<Self>`.
 pub use mockall_derive::autospy;
 
 /// Constructor trait for building a spy from a real value.
