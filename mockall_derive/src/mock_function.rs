@@ -2696,7 +2696,26 @@ impl ToTokens for StaticGenericExpectations<'_> {
                         .expect()
                 }
             }
-        ).to_tokens(tokens)
+        ).to_tokens(tokens);
+
+        if self.f.generate_mode == GenerateMode::Spy {
+            let predty = &self.f.predty;
+            quote!(
+                impl GenericExpectations {
+                    #[allow(clippy::ptr_arg)]
+                    #[allow(clippy::ref_option)]
+                    #v fn spy_use_real #ig (&self, #(#argnames: &#predty, )*)
+                        -> bool #wc
+                    {
+                        self.store.get(&::mockall::Key::new::#keyid())
+                            .map_or(true, |__mockall_e| __mockall_e
+                                .downcast_ref::<Expectations #tg>()
+                                .unwrap()
+                                .spy_use_real(#(#argnames, )*))
+                    }
+                }
+            ).to_tokens(tokens);
+        }
     }
 }
 

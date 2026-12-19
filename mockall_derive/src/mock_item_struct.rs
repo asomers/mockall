@@ -249,6 +249,18 @@ fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
             bounds.push(spy_trait_bound(path, impl_));
         }
     }
+    // Static and generic methods store their expectations as `dyn Any`.
+    let needs_static = impls.iter()
+        .flat_map(|impl_| impl_.items.iter())
+        .any(|ii| matches!(ii, ImplItem::Fn(iif) if
+            iif.sig.receiver().is_none() ||
+            iif.sig.generics.type_params().next().is_some() ||
+            iif.sig.generics.const_params().next().is_some() ||
+            iif.sig.generics.where_clause.is_some()
+        ));
+    if needs_static {
+        bounds.push(parse_quote!('static));
+    }
     let tp: GenericParam = parse_quote!(__MockallT: #bounds);
     for g in std::iter::once(generics)
         .chain(impls.iter_mut().map(|impl_| &mut impl_.generics))

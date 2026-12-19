@@ -239,3 +239,39 @@ mod associated_types {
         assert_eq!(spy.next(), 7);
     }
 }
+
+mod generic_and_static_methods {
+    use super::*;
+
+    #[autospy]
+    trait Echo {
+        fn echo<T: 'static>(&self, t: T) -> T;
+        fn name() -> &'static str where Self: Sized;
+    }
+
+    struct Real;
+    impl Echo for Real {
+        fn echo<T: 'static>(&self, t: T) -> T {
+            t
+        }
+        fn name() -> &'static str {
+            "real"
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpyEcho::new(Real);
+        assert_eq!(spy.echo(5u8), 5);
+        assert_eq!(Real::name(), "real");
+    }
+
+    #[test]
+    fn overrides() {
+        let mut spy = SpyEcho::new(Real);
+        spy.expect_echo::<u8>()
+            .return_const(42u8);
+        assert_eq!(spy.echo(5u8), 42);
+        assert_eq!(spy.echo(5u16), 5);
+    }
+}
