@@ -26,6 +26,11 @@
 //!   the preprogrammed return values supplied in the previous step.  Any
 //!   accesses contrary to your expectations will cause a panic.
 //!
+//! Mockall also supports *spies*.  A spy wraps a real implementation and
+//! delegates calls to it by default, but allows individual methods to be
+//! overridden.  Use [`#[autospy]`](attr.autospy.html) or [`spy!`] to
+//! create them.
+//!
 //! # User Guide
 //!
 //! * [`Getting started`](#getting-started)
@@ -48,6 +53,7 @@
 //! * [`Foreign functions`](#foreign-functions)
 //! * [`Debug`](#debug)
 //! * [`Async Traits`](#async-traits)
+//! * [`Spying`](#spying)
 //! * [`Crate features`](#crate-features)
 //! * [`Examples`](#examples)
 //!
@@ -1101,6 +1107,61 @@
 //! # fn main() {}
 //! ```
 //!
+//! ## Spying
+//!
+//! A spy wraps a real implementation and delegates method calls to it by
+//! default, while allowing individual methods to be overridden with
+//! expectations.  This is useful for partial mocking and call verification.
+//!
+//! The easiest way to create a spy is [`#[autospy]`](attr.autospy.html),
+//! which works on traits and struct impls:
+//!
+//! ```
+//! # use mockall::*;
+//! #[autospy]
+//! trait Foo {
+//!     fn foo(&self, x: u32) -> u32;
+//! }
+//!
+//! struct RealFoo;
+//! impl Foo for RealFoo {
+//!     fn foo(&self, x: u32) -> u32 { x * 2 }
+//! }
+//!
+//! # fn main() {
+//! use mockall::predicate::*;
+//!
+//! let mut spy = SpyFoo::new(RealFoo);
+//! assert_eq!(spy.foo(21), 42);     // delegates to real
+//!
+//! spy.expect_foo()
+//!     .times(1)
+//!     .returning(|x| x + 1);
+//! assert_eq!(spy.foo(5), 6);       // overridden
+//! spy.checkpoint();
+//!
+//! // Verify a call with specific arguments using calling_real()
+//! spy.expect_foo()
+//!     .with(eq(10))
+//!     .times(1)
+//!     .calling_real();
+//! assert_eq!(spy.foo(10), 20);     // delegates and verifies
+//! # }
+//! ```
+//!
+//! Spies work with async methods too, whether they use `#[async_trait]`,
+//! native `async fn`, or return `impl Future`.
+//!
+//! A spy stands in for `Self` in a method's signature.  Where the real
+//! method takes `Self`, the spy takes another spy.  Where the real method
+//! returns `Self`, the spy returns a new spy that wraps the returned object.
+//! The new spy has no expectations.  A method that takes `self` by value is
+//! different.  The spy that it returns keeps the expectations of the spy that
+//! it consumed, so a chain of builder methods works on one spy.
+//!
+//! For more complex cases, there is [`spy!`].  See the [`spy!`] and
+//! [`#[autospy]`](attr.autospy.html) documentation for full details.
+//!
 //! ## Crate features
 //!
 //! Mockall has a **nightly** feature.  Currently this feature has two
@@ -1442,6 +1503,194 @@ pub use mockall_derive::concretize;
 /// # fn main() {}
 /// ```
 pub use mockall_derive::mock;
+
+/// Create a spy struct that wraps a real implementation.
+///
+/// See the [user guide](index.html#spying) for what a spy does.
+///
+/// # Examples
+///
+/// ```
+/// # use mockall_derive::spy;
+/// trait MyTrait {
+///     fn method(&self, x: u32) -> u32;
+/// }
+///
+/// struct RealImpl;
+/// impl MyTrait for RealImpl {
+///     fn method(&self, x: u32) -> u32 { x * 2 }
+/// }
+///
+/// spy! {
+///     Foo {
+///     }
+///     impl MyTrait for Foo {
+///         fn method(&self, x: u32) -> u32;
+///     }
+/// }
+///
+/// # fn main() {
+/// let real = RealImpl;
+/// let mut spy = SpyFoo::new(real);
+/// assert_eq!(spy.method(21), 42);
+///
+/// spy.expect_method()
+///     .returning(|x| x + 1);
+/// assert_eq!(spy.method(5), 6);
+/// # }
+/// ```
+///
+/// The generated struct is generic: `SpyFoo<T>` where `T` must implement all
+/// the declared traits.  This allows wrapping different concrete types with
+/// the same spy definition.
+///
+/// With [`IntoSpy`] in scope, `real.into_spy()` does the same as
+/// `SpyFoo::new(real)`.
+///
+/// ## Limitations
+///
+/// * Only trait methods can be spied on.  Use
+///   [`#[autospy]`](attr.autospy.html) for inherent methods.
+/// * The limitations of [`#[autospy]`](attr.autospy.html#limitations) on
+///   method signatures apply too.
+pub use mockall_derive::spy;
+
+/// Automatically generate spy types for traits and struct impls.
+///
+/// Similar to [`#[automock]`](attr.automock.html), but generates a spy struct
+/// (prefixed with "Spy") instead of a mock struct.  See the
+/// [user guide](index.html#spying) for what a spy does.
+///
+/// # Examples
+///
+/// ## On a trait
+/// ```
+/// # use mockall::*;
+/// #[autospy]
+/// trait MyTrait {
+///     fn method(&self, x: u32) -> u32;
+/// }
+///
+/// struct RealImpl;
+/// impl MyTrait for RealImpl {
+///     fn method(&self, x: u32) -> u32 { x * 2 }
+/// }
+///
+/// # fn main() {
+/// let real = RealImpl;
+/// let spy = SpyMyTrait::new(real);
+/// assert_eq!(spy.method(21), 42);
+/// # }
+/// ```
+///
+/// ## On a struct impl
+/// ```
+/// # use mockall::*;
+/// struct Foo;
+///
+/// #[autospy]
+/// impl Foo {
+///     fn double(&self, x: u32) -> u32 { x * 2 }
+/// }
+///
+/// # fn main() {
+/// let spy = SpyFoo::new(Foo);
+/// assert_eq!(spy.double(21), 42);
+/// # }
+/// ```
+///
+/// ## With async_trait
+///
+/// Native `async fn` needs nothing special.  With `#[async_trait]`, the
+/// `#[async_trait]` attribute must come after `#[autospy]`.
+///
+/// ```
+/// # use mockall::*;
+/// use async_trait::async_trait;
+/// use futures::executor::block_on;
+///
+/// #[autospy]
+/// #[async_trait]
+/// trait AsyncFoo: Send + Sync {
+///     async fn fetch(&self, id: u32) -> String;
+/// }
+///
+/// struct RealService;
+/// #[async_trait]
+/// impl AsyncFoo for RealService {
+///     async fn fetch(&self, id: u32) -> String {
+///         format!("item-{id}")
+///     }
+/// }
+///
+/// # fn main() {
+/// let mut spy = SpyAsyncFoo::new(RealService);
+/// assert_eq!(block_on(spy.fetch(1)), "item-1");
+///
+/// spy.expect_fetch()
+///     .returning(|_| "mocked".to_string());
+/// assert_eq!(block_on(spy.fetch(99)), "mocked");
+/// # }
+/// ```
+///
+/// ## Limitations
+///
+/// * `#[autospy]` does not support modules.  For module-level mocking,
+///   use [`mock!`] instead.
+/// * If the struct has its own `new` method, the spy keeps that method
+///   and has no `new(real)` constructor.  Use [`IntoSpy::into_spy`] instead.
+/// * Static methods do not delegate; they behave like regular mock
+///   expectations.
+/// * A method that returns `impl Trait` cannot take arguments that borrow,
+///   such as `&str`, unless it returns `impl Future`.  Struct impls in the
+///   2021 edition do not have this restriction.
+/// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
+///   A return type may name it only as `Self`, `Option<Self>` or
+///   `Result<Self, _>`.
+/// * The receiver must be `self`, `&self`, `&mut self` or
+///   `self: Box<Self>`.
+pub use mockall_derive::autospy;
+
+/// Constructor trait for building a spy from a real value.
+///
+/// [`spy!`] and [`#[autospy]`](attr.autospy.html) implement it for the spy
+/// structs that they generate.  You normally use [`IntoSpy`] instead.
+pub trait SpyFrom<T> {
+    /// Create a spy wrapping the given real value.
+    fn spy_from(real: T) -> Self;
+}
+
+/// Conversion trait for turning a real value into a spy.
+///
+/// This is the reciprocal of [`SpyFrom`].  Every `T` has it for each spy
+/// struct that implements `SpyFrom<T>`.
+///
+/// # Examples
+///
+/// ```
+/// use mockall::IntoSpy;
+/// # use mockall::spy;
+/// trait MyTrait { fn foo(&self) -> u32; }
+/// struct Real;
+/// impl MyTrait for Real { fn foo(&self) -> u32 { 42 } }
+/// spy! { Baz {} impl MyTrait for Baz { fn foo(&self) -> u32; } }
+///
+/// # fn main() {
+/// let real = Real;
+/// let spy: SpyBaz<_> = real.into_spy();
+/// assert_eq!(spy.foo(), 42);
+/// # }
+/// ```
+pub trait IntoSpy<S> {
+    /// Convert this object into a spy that wraps it.
+    fn into_spy(self) -> S;
+}
+
+impl<T, S: SpyFrom<T>> IntoSpy<S> for T {
+    fn into_spy(self) -> S {
+        S::spy_from(self)
+    }
+}
 
 #[doc(hidden)]
 pub trait AnyExpectations : Any + Send + Sync {}

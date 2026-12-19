@@ -1,5 +1,5 @@
 // vim: tw=80
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
     *,
@@ -10,17 +10,21 @@ use syn::{
 
 use crate::{
     AttrFormatter,
+    GenerateMode,
     HashSet,
     compile_error,
     concretize_args,
     declosurefy,
+    deimplify,
     expectation_visibility,
     gen_keyid,
     is_concretize,
+    is_future,
     lifetimes_to_generic_params,
     lifetimes_to_generics,
     merge_generics,
     pat_is_self,
+    recorded_impl_trait,
     split_lifetimes,
     staticize,
     supersuperfy,
@@ -193,6 +197,7 @@ pub(crate) struct Builder<'a> {
     levels: usize,
     parent: Option<&'a Ident>,
     sig: &'a Signature,
+    generate_mode: GenerateMode,
     struct_: Option<&'a Ident>,
     struct_generics: Option<&'a Generics>,
     trait_: Option<&'a Ident>,
@@ -213,6 +218,7 @@ impl<'a> Builder<'a> {
     pub fn build(self) -> MockFunction {
         let mut argnames = Vec::new();
         let mut argty = Vec::new();
+        let mut call_argty = Vec::new();
         let mut is_static = true;
         let mut predexprs = Vec::new();
         let mut predty = Vec::new();
@@ -256,6 +262,7 @@ impl<'a> Builder<'a> {
                 };
                 argnames.push(argname);
                 argty.push(aty.clone());
+                call_argty.push((*pt.ty).clone());
             } else {
                 is_static = false;
             }
@@ -324,12 +331,18 @@ impl<'a> Builder<'a> {
             .map(|tp| tp.ident.clone())
             .collect();
         let call_levels = self.call_levels.unwrap_or(self.levels);
+        let impl_trait = self.attrs.iter().find_map(recorded_impl_trait);
+        let attrs = self.attrs.iter()
+            .filter(|attr| recorded_impl_trait(attr).is_none())
+            .cloned()
+            .collect();
 
         MockFunction {
             alifetimes,
             argnames,
             argty,
-            attrs: self.attrs.to_vec(),
+            attrs,
+            call_argty,
             call_exprs,
             call_generics,
             call_vis: expectation_visibility(self.vis, call_levels),
@@ -337,6 +350,7 @@ impl<'a> Builder<'a> {
             egenerics,
             cgenerics,
             fn_params,
+            impl_trait,
             is_static,
             mod_ident: self.parent.unwrap_or(&Ident::new("FIXME", Span::call_site())).clone(),
             output,
@@ -348,6 +362,7 @@ impl<'a> Builder<'a> {
             return_ref,
             return_refmut,
             sig,
+            generate_mode: self.generate_mode,
             struct_: self.struct_.cloned(),
             struct_generics,
             trait_: self.trait_.cloned(),
@@ -382,11 +397,17 @@ impl<'a> Builder<'a> {
             call_levels: None,
             parent: None,
             sig,
+            generate_mode: GenerateMode::Mock,
             struct_: None,
             struct_generics: None,
             trait_: None,
             vis
         }
+    }
+
+    pub fn generate_mode(&mut self, generate_mode: GenerateMode) -> &mut Self {
+        self.generate_mode = generate_mode;
+        self
     }
 
     /// Supply the name of the parent module
@@ -425,6 +446,8 @@ pub(crate) struct MockFunction {
     argty: Vec<Type>,
     /// any attributes on the original function, like #[inline]
     pub attrs: Vec<Attribute>,
+    /// Types of call_exprs, as seen from the mock function itself
+    call_argty: Vec<Type>,
     /// Expressions that should be used for Expectation::call's arguments
     call_exprs: Vec<TokenStream>,
     /// Generics used for the expectation call
@@ -439,6 +462,8 @@ pub(crate) struct MockFunction {
     cgenerics: Generics,
     /// The mock function's generic types as a list of types
     fn_params: Vec<Ident>,
+    /// The original return type, if `deimplify` replaced it
+    impl_trait: Option<TypeImplTrait>,
     /// Is this for a static method or free function?
     is_static: bool,
     /// name of the function's parent module
@@ -469,6 +494,7 @@ pub(crate) struct MockFunction {
     struct_: Option<Ident>,
     /// Generics of the parent structure
     struct_generics: Generics,
+    generate_mode: GenerateMode,
     /// Name of this method's trait, if the method comes from a trait
     trait_: Option<Ident>,
     /// Type generics of the mock structure
@@ -573,6 +599,104 @@ impl MockFunction {
                     }
                 }
             )
+        } else if self.generate_mode == GenerateMode::Spy {
+            let argnames = &self.argnames;
+            let call_argty = &self.call_argty;
+            let predexprs = &self.predexprs;
+            let await_token = if self.sig.asyncness.is_some() {
+                quote!(.await)
+            } else {
+                quote!()
+            };
+            let expectations = quote!(self.#substruct_obj #name);
+            // The expectation must only see the arguments by reference, so
+            // they can still be moved into the real method.
+            let (prelude, use_real, mock_args) = if self.concretize {
+                // The concretized arguments borrow the originals, which the
+                // real method still needs.
+                (
+                    quote!(),
+                    quote!({
+                        #(let #argnames: #call_argty = #call_exprs;)*
+                        #expectations.spy_use_real #tbf(#(#predexprs,)*)
+                    }),
+                    quote!(#(#call_exprs,)*)
+                )
+            } else {
+                (
+                    quote!(#(let #argnames: #call_argty = #call_exprs;)*),
+                    quote!(#expectations.spy_use_real #tbf(#(#predexprs,)*)),
+                    quote!(#(#argnames,)*)
+                )
+            };
+            let real_args = argnames.iter().zip(call_argty.iter())
+                .map(|(argname, ty)| self.spy_real_arg(argname, ty));
+            let real = self.spy_real_receiver();
+            let real_call = self.spy_output(quote!(
+                #real.#name(#(#real_args,)*) #await_token
+            ));
+            let mock_call = quote!(
+                #deref #expectations.#call #tbf(#mock_args)
+            );
+            let mut sig = self.sig.clone();
+            let body = match &self.impl_trait {
+                None => quote!(
+                    if #use_real { #real_call } else { #mock_call }
+                ),
+                Some(tit) if is_future(tit) => {
+                    // The real future may borrow from any argument, so it
+                    // can't be boxed like the expectation's.
+                    sig.output = parse_quote!(-> #tit);
+                    quote!(
+                        let __mockall_fut = if #use_real {
+                            ::std::result::Result::Ok(#real_call)
+                        } else {
+                            ::std::result::Result::Err(#mock_call)
+                        };
+                        async move {
+                            match __mockall_fut {
+                                ::std::result::Result::Ok(__mockall_f) =>
+                                    __mockall_f.await,
+                                ::std::result::Result::Err(__mockall_f) =>
+                                    __mockall_f.await,
+                            }
+                        }
+                    )
+                },
+                Some(tit) => {
+                    // Unlike the expectation's value, the real one may
+                    // borrow from self.
+                    let mut tit = tit.clone();
+                    let has_lifetime = tit.bounds.iter()
+                        .any(|tpb| matches!(tpb, TypeParamBound::Lifetime(_)));
+                    let borrows_self = sig.receiver()
+                        .is_some_and(|r| r.reference.is_some());
+                    if borrows_self && !has_lifetime {
+                        tit.bounds.push(parse_quote!('_));
+                    }
+                    let bounds = &tit.bounds;
+                    sig.output = parse_quote!(-> #tit);
+                    deimplify(&mut sig.output);
+                    quote!(
+                        if #use_real {
+                            let __mockall_r: ::std::boxed::Box<dyn #bounds> =
+                                ::std::boxed::Box::new(#real_call);
+                            __mockall_r.into()
+                        } else {
+                            #mock_call
+                        }
+                    )
+                }
+            };
+            quote!(
+                #(#attrs)*
+                #dead_code
+                #no_mangle
+                #vis #sig {
+                    #prelude
+                    #body
+                }
+            )
         } else {
             quote!(
                 // Don't add a doc string.  The original is included in #attrs
@@ -584,6 +708,111 @@ impl MockFunction {
                 }
 
             )
+        }
+    }
+
+    /// Is this the type that replaced `Self`?
+    fn is_self(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Path(tp) if tp.qself.is_none() &&
+            tp.path.segments.len() == 1 &&
+            Some(&tp.path.segments[0].ident) == self.struct_.as_ref())
+    }
+
+    /// Does the type that replaced `Self` appear in these tokens?
+    fn names_self(&self, tokens: TokenStream) -> bool {
+        tokens.into_iter().any(|tt| match tt {
+            TokenTree::Ident(ident) => Some(&ident) == self.struct_.as_ref(),
+            TokenTree::Group(group) => self.names_self(group.stream()),
+            _ => false
+        })
+    }
+
+    /// Is this the type named `name` with `Self` as its first argument?
+    fn holds_self(&self, ty: &Type, name: &str) -> bool {
+        let seg = match ty {
+            Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last(),
+            _ => None
+        };
+        seg.is_some_and(|seg| seg.ident == name && matches!(&seg.arguments,
+            PathArguments::AngleBracketed(abga) if matches!(abga.args.first(),
+                Some(GenericArgument::Type(arg)) if self.is_self(arg))))
+    }
+
+    fn consumes_self(&self) -> bool {
+        self.sig.receiver().is_some_and(|r| r.reference.is_none() &&
+            (r.colon_token.is_none() || self.is_self(&r.ty)))
+    }
+
+    fn spy_real_receiver(&self) -> TokenStream {
+        let real = quote!(self.__mockall_real);
+        let ty = match self.sig.receiver() {
+            Some(r) if r.colon_token.is_some() => &*r.ty,
+            _ => return real
+        };
+        match ty {
+            ty if self.is_self(ty) => real,
+            Type::Reference(tr) if self.is_self(&tr.elem) => real,
+            ty if self.holds_self(ty, "Box") =>
+                quote!(::std::boxed::Box::new(#real)),
+            _ => {
+                compile_error(ty.span(),
+                    "Mockall cannot spy on a method with this receiver.  It can only call the real method on `self`, `&self`, `&mut self`, and `self: Box<Self>`");
+                real
+            }
+        }
+    }
+
+    /// Where the spy takes another spy, the real method wants that spy's
+    /// real object.
+    fn spy_real_arg(&self, argname: &Pat, ty: &Type) -> TokenStream {
+        match ty {
+            ty if self.is_self(ty) => quote!(#argname.__mockall_real),
+            Type::Reference(tr) if self.is_self(&tr.elem) => {
+                let mutability = &tr.mutability;
+                quote!(& #mutability #argname.__mockall_real)
+            },
+            ty if self.names_self(ty.to_token_stream()) => {
+                compile_error(ty.span(),
+                    "Mockall cannot spy on a method with this argument.  It can only pass `Self`, `&Self`, and `&mut Self` on to the real method");
+                quote!(#argname)
+            },
+            _ => quote!(#argname)
+        }
+    }
+
+    /// Where the real method returns a real object, the spy returns a spy.
+    fn spy_output(&self, real: TokenStream) -> TokenStream {
+        let ty = match &self.sig.output {
+            ReturnType::Type(_, ty)
+                if self.names_self(ty.to_token_stream()) => ty,
+            _ => return real
+        };
+        // A spy that the method consumes keeps its expectations.
+        let wrap = |real: TokenStream| if self.consumes_self() {
+            quote!(Self { __mockall_real: #real, ..self })
+        } else {
+            quote!(::mockall::SpyFrom::spy_from(#real))
+        };
+        let wrapped = wrap(quote!(__mockall_r));
+        if self.is_self(ty) {
+            wrap(real)
+        } else if self.holds_self(ty, "Option") {
+            quote!(match #real {
+                ::std::option::Option::Some(__mockall_r) =>
+                    ::std::option::Option::Some(#wrapped),
+                ::std::option::Option::None => ::std::option::Option::None,
+            })
+        } else if self.holds_self(ty, "Result") {
+            quote!(match #real {
+                ::std::result::Result::Ok(__mockall_r) =>
+                    ::std::result::Result::Ok(#wrapped),
+                ::std::result::Result::Err(__mockall_e) =>
+                    ::std::result::Result::Err(__mockall_e),
+            })
+        } else {
+            compile_error(ty.span(),
+                "Mockall cannot spy on a method with this return type.  It can only turn `Self`, `Option<Self>`, and `Result<Self, _>` from the real method into spies");
+            real
         }
     }
 
@@ -955,7 +1184,8 @@ impl ToTokens for Common<'_> {
             struct Common #ig #wc {
                 matcher: Mutex<Matcher #tg>,
                 seq_handle: Option<::mockall::SeqHandle>,
-                times: ::mockall::Times
+                times: ::mockall::Times,
+                call_real: bool,
             }
 
             impl #ig std::default::Default for Common #tg #wc
@@ -964,7 +1194,8 @@ impl ToTokens for Common<'_> {
                     Common {
                         matcher: Mutex::new(Matcher::default()),
                         seq_handle: None,
-                        times: ::mockall::Times::default()
+                        times: ::mockall::Times::default(),
+                        call_real: false,
                     }
                 }
             }
@@ -1221,6 +1452,34 @@ impl ToTokens for CommonExpectationMethods<'_> {
                 self
             }
         ).to_tokens(tokens);
+
+        if self.f.generate_mode == GenerateMode::Spy {
+            let (desc_fmt, desc_args) = self.f.desc();
+            quote!(
+                /// Delegate to the real implementation while still
+                /// recording the call for verification.
+                #v fn calling_real(&mut self) -> &mut Self {
+                    self.common.call_real = true;
+                    self
+                }
+
+                /// Should the spy call the real method?  If so, the call
+                /// is recorded here.
+                #[doc(hidden)]
+                #[allow(clippy::ptr_arg)]
+                #[allow(clippy::ref_option)]
+                #v fn spy_use_real #lg (&self, #(#argnames: &#predty, )*)
+                    -> bool
+                {
+                    if self.common.call_real {
+                        use ::mockall::{ViaDebug, ViaNothing};
+                        self.common.call(
+                            || std::format!(#desc_fmt, #desc_args));
+                    }
+                    self.common.call_real
+                }
+            ).to_tokens(tokens);
+        }
     }
 }
 
@@ -1268,6 +1527,34 @@ impl ToTokens for CommonExpectationsMethods<'_> {
                 }
             }
         ).to_tokens(tokens);
+
+        if self.f.generate_mode == GenerateMode::Spy {
+            let argnames = &self.f.argnames;
+            let lg = lifetimes_to_generics(&self.f.alifetimes);
+            let predty = &self.f.predty;
+            quote!(
+                impl #ig Expectations #tg #wc {
+                    /// Should the spy call the real method?  It should
+                    /// unless an expectation matches the arguments.
+                    #[allow(clippy::ptr_arg)]
+                    #[allow(clippy::ref_option)]
+                    #v fn spy_use_real #lg (&self, #(#argnames: &#predty, )*)
+                        -> bool
+                    {
+                        // Fall back to a satisfied expectation, so excess
+                        // calls fail instead of reaching the real method.
+                        self.0.iter()
+                            .find(|__mockall_e|
+                                  __mockall_e.matches(#(#argnames, )*) &&
+                                  !__mockall_e.is_done())
+                            .or_else(|| self.0.iter().find(|__mockall_e|
+                                  __mockall_e.matches(#(#argnames, )*)))
+                            .map_or(true, |__mockall_e|
+                                  __mockall_e.spy_use_real(#(#argnames, )*))
+                    }
+                }
+            ).to_tokens(tokens);
+        }
     }
 }
 
@@ -2577,7 +2864,26 @@ impl ToTokens for StaticGenericExpectations<'_> {
                         .expect()
                 }
             }
-        ).to_tokens(tokens)
+        ).to_tokens(tokens);
+
+        if self.f.generate_mode == GenerateMode::Spy {
+            let predty = &self.f.predty;
+            quote!(
+                impl GenericExpectations {
+                    #[allow(clippy::ptr_arg)]
+                    #[allow(clippy::ref_option)]
+                    #v fn spy_use_real #ig (&self, #(#argnames: &#predty, )*)
+                        -> bool #wc
+                    {
+                        self.store.get(&::mockall::Key::new::#keyid())
+                            .map_or(true, |__mockall_e| __mockall_e
+                                .downcast_ref::<Expectations #tg>()
+                                .unwrap()
+                                .spy_use_real(#(#argnames, )*))
+                    }
+                }
+            ).to_tokens(tokens);
+        }
     }
 }
 

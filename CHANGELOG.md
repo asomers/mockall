@@ -5,6 +5,12 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [ Unreleased ] - ReleaseDate
 
+### Added
+
+- Added the `spy!` macro and the `#[autospy]` attribute.  A spy wraps a real
+  object and calls its methods, except for those overridden by expectations.
+  ([#682](https://github.com/asomers/mockall/pull/682))
+
 ### Fixed
 
 - Generated mock objects will no longer trigger Clippy's (off by default)

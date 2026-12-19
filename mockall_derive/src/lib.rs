@@ -474,6 +474,38 @@ fn deimplify(rt: &mut ReturnType) {
     }
 }
 
+/// Like `deimplify`, but record the original type in a pseudo-attribute.  A
+/// spy needs it to return what the real method returns.
+fn deimplify_method(attrs: &mut Vec<Attribute>, rt: &mut ReturnType) {
+    if let ReturnType::Type(_, ty) = rt {
+        if let Type::ImplTrait(tit) = &**ty {
+            attrs.push(parse_quote!(#[__mockall_impl_trait(#tit)]));
+        }
+    }
+    deimplify(rt);
+}
+
+/// The type recorded by `deimplify_method`, if this Attribute holds one.
+fn recorded_impl_trait(attr: &Attribute) -> Option<TypeImplTrait> {
+    if attr.path().is_ident("__mockall_impl_trait") {
+        attr.parse_args().ok()
+    } else {
+        None
+    }
+}
+
+/// The type parameter that a trait-based spy has for its real object
+fn real_type_param() -> Ident {
+    format_ident!("__MockallT")
+}
+
+fn is_future(tit: &TypeImplTrait) -> bool {
+    tit.bounds.iter().any(|tpb| matches!(tpb,
+        TypeParamBound::Trait(tb) if tb.path.segments.last()
+            .is_some_and(|seg| seg.ident == "Future")
+    ))
+}
+
 /// Remove any generics that place constraints on Self.
 fn dewhereselfify(generics: &mut Generics) {
     if let Some(ref mut wc) = &mut generics.where_clause {
@@ -1068,6 +1100,28 @@ fn gen_keyid(g: &Generics) -> impl ToTokens {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GenerateMode {
+    Mock,
+    Spy,
+}
+
+impl GenerateMode {
+    fn attr_name(self) -> &'static str {
+        match self {
+            GenerateMode::Mock => "automock",
+            GenerateMode::Spy => "autospy",
+        }
+    }
+
+    fn gen_ident(self, ident: &Ident) -> Ident {
+        match self {
+            GenerateMode::Mock => gen_mock_ident(ident),
+            GenerateMode::Spy => format_ident!("Spy{}", ident),
+        }
+    }
+}
+
 /// Generate a mock identifier from the regular one: eg "Foo" => "MockFoo"
 fn gen_mock_ident(ident: &Ident) -> Ident {
     format_ident!("Mock{}", ident)
@@ -1335,9 +1389,11 @@ fn mock_it<M: Into<MockableItem>>(inputs: M) -> TokenStream
     ts
 }
 
-fn do_mock_once(input: TokenStream) -> TokenStream
+fn do_mock_once(input: TokenStream, mode: GenerateMode) -> TokenStream
 {
-    let item: MockableStruct = match syn::parse2(input) {
+    let parser = |input: syn::parse::ParseStream|
+        MockableStruct::parse(input, mode);
+    let item = match syn::parse::Parser::parse2(parser, input) {
         Ok(mock) => mock,
         Err(err) => {
             return err.to_compile_error();
@@ -1346,16 +1402,16 @@ fn do_mock_once(input: TokenStream) -> TokenStream
     mock_it(item)
 }
 
-fn do_mock(input: TokenStream) -> TokenStream
+fn do_mock(input: TokenStream, mode: GenerateMode) -> TokenStream
 {
     cfg_if! {
         if #[cfg(reprocheck)] {
-            let ts_a = do_mock_once(input.clone());
-            let ts_b = do_mock_once(input.clone());
+            let ts_a = do_mock_once(input.clone(), mode);
+            let ts_b = do_mock_once(input.clone(), mode);
             assert_eq!(ts_a.to_string(), ts_b.to_string());
         }
     }
-    do_mock_once(input)
+    do_mock_once(input, mode)
 }
 
 #[proc_macro_attribute]
@@ -1370,7 +1426,12 @@ pub fn concretize(
 
 #[proc_macro]
 pub fn mock(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    do_mock(input.into()).into()
+    do_mock(input.into(), GenerateMode::Mock).into()
+}
+
+#[proc_macro]
+pub fn spy(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    do_mock(input.into(), GenerateMode::Spy).into()
 }
 
 #[proc_macro_attribute]
@@ -1379,10 +1440,21 @@ pub fn automock(attrs: proc_macro::TokenStream, input: proc_macro::TokenStream)
 {
     let attrs: proc_macro2::TokenStream = attrs.into();
     let input: proc_macro2::TokenStream = input.into();
-    do_automock(attrs, input).into()
+    do_automock(attrs, input, GenerateMode::Mock).into()
 }
 
-fn do_automock_once(attrs: TokenStream, input: TokenStream) -> TokenStream {
+#[proc_macro_attribute]
+pub fn autospy(attrs: proc_macro::TokenStream, input: proc_macro::TokenStream)
+    -> proc_macro::TokenStream
+{
+    let attrs: proc_macro2::TokenStream = attrs.into();
+    let input: proc_macro2::TokenStream = input.into();
+    do_automock(attrs, input, GenerateMode::Spy).into()
+}
+
+fn do_automock_once(attrs: TokenStream, input: TokenStream, mode: GenerateMode)
+    -> TokenStream
+{
     let mut output = input.clone();
     let attrs: Attrs = match parse2(attrs) {
         Ok(a) => a,
@@ -1396,19 +1468,21 @@ fn do_automock_once(attrs: TokenStream, input: TokenStream) -> TokenStream {
             return err.to_compile_error();
         }
     };
-    output.extend(mock_it((attrs, item)));
+    output.extend(mock_it((attrs, item, mode)));
     output
 }
 
-fn do_automock(attrs: TokenStream, input: TokenStream) -> TokenStream {
+fn do_automock(attrs: TokenStream, input: TokenStream, mode: GenerateMode)
+    -> TokenStream
+{
     cfg_if! {
         if #[cfg(reprocheck)] {
-            let ts_a = do_automock_once(attrs.clone(), input.clone());
-            let ts_b = do_automock_once(attrs.clone(), input.clone());
+            let ts_a = do_automock_once(attrs.clone(), input.clone(), mode);
+            let ts_b = do_automock_once(attrs.clone(), input.clone(), mode);
             assert_eq!(ts_a.to_string(), ts_b.to_string());
         }
     }
-    do_automock_once(attrs, input)
+    do_automock_once(attrs, input, mode)
 }
 
 #[cfg(test)]
@@ -1443,7 +1517,7 @@ mod mock {
             }
         ";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
-        let output = do_mock(ts).to_string();
+        let output = do_mock(ts, GenerateMode::Mock).to_string();
         assert_not_contains(&output, quote!(pub fn foo));
         assert!(!output.contains(") fn foo"));
         assert_contains(&output, quote!(pub fn bar));
@@ -1467,7 +1541,7 @@ mod mock {
             pub Foo {}
         ";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
-        let output = do_mock(ts).to_string();
+        let output = do_mock(ts, GenerateMode::Mock).to_string();
         assert_contains(&output, quote!(#[must_use] pub struct MockFoo));
     }
 
@@ -1483,7 +1557,7 @@ mod mock {
             }
         ";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
-        let output = do_mock(ts).to_string();
+        let output = do_mock(ts, GenerateMode::Mock).to_string();
         assert_contains(&output, quote!(impl Bar for MockFoo<u32>));
         assert_contains(&output, quote!(impl Bar for MockFoo<i32>));
         // Ensure we don't duplicate the checkpoint function
@@ -1517,7 +1591,7 @@ mod automock {
         ";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_contains(&output, quote!(#[doc=" Function docs"] pub fn bar));
     }
 
@@ -1533,7 +1607,7 @@ mod automock {
         }";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_not_contains(&output, quote!(pub fn foo));
         assert!(!output.contains(") fn foo"));
         assert_not_contains(&output, quote!(pub fn expect_foo));
@@ -1557,7 +1631,7 @@ mod automock {
         }";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_not_contains(&output, quote!(#[must_use] fn expect_foo));
         assert_contains(&output, quote!(#[must_use] #[allow(dead_code)] fn foo));
     }
@@ -1571,7 +1645,7 @@ mod automock {
         }";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_not_contains(&output, quote!(#[must_use] fn expect));
         assert_not_contains(&output, quote!(#[must_use] fn foo_context));
         assert_contains(&output, quote!(#[must_use] #[allow(dead_code)] fn foo));
@@ -1585,7 +1659,7 @@ mod automock {
         ";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_not_contains(&output, quote!(#[must_use] struct MockFoo));
     }
 
@@ -1595,7 +1669,7 @@ mod automock {
         let code = "impl X<'_> {}";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        do_automock(attrs_ts, ts).to_string();
+        do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
     }
 
     #[test]
@@ -1604,7 +1678,7 @@ mod automock {
         let code = "mod foo;";
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
-        do_automock(attrs_ts, ts).to_string();
+        do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
     }
 
     #[test]
@@ -1614,7 +1688,7 @@ mod automock {
         ";
         let attrs_ts = proc_macro2::TokenStream::from_str("").unwrap();
         let ts = proc_macro2::TokenStream::from_str(code).unwrap();
-        let output = do_automock(attrs_ts, ts).to_string();
+        let output = do_automock(attrs_ts, ts, GenerateMode::Mock).to_string();
         assert_contains(&output, quote!(pub ( super ) struct MockFoo));
     }
 }
