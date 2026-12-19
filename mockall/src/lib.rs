@@ -1149,8 +1149,9 @@
 //! # }
 //! ```
 //!
-//! To spy on async methods, use `#[async_trait]`.  Native `async fn`
-//! and methods returning `impl Future` cannot be spied on directly.
+//! Spies work with async methods too, whether they use `#[async_trait]`
+//! or native `async fn`.  Methods returning `impl Future` cannot be spied
+//! on directly.
 //!
 //! ```
 //! # use mockall::*;
@@ -1629,7 +1630,7 @@ pub use mockall_derive::mock;
 /// * Static methods do not delegate; they behave like regular mock
 ///   expectations.
 /// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
-///   spied on.  Use `#[async_trait]` for async methods instead.
+///   spied on.  Use `async fn` for async methods instead.
 /// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::spy;
 
@@ -1680,8 +1681,8 @@ pub use mockall_derive::spy;
 ///
 /// ## With async_trait
 ///
-/// To spy on async methods, combine `#[autospy]` with `#[async_trait]`.
-/// The `#[async_trait]` attribute must come after `#[autospy]`.
+/// Native `async fn` needs nothing special.  With `#[async_trait]`, the
+/// `#[async_trait]` attribute must come after `#[autospy]`.
 ///
 /// ```
 /// # use mockall::*;
@@ -1721,7 +1722,7 @@ pub use mockall_derive::spy;
 /// * Static methods do not delegate; they behave like regular mock
 ///   expectations.
 /// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
-///   spied on.  Use `#[async_trait]` for async methods instead.
+///   spied on.  Use `async fn` for async methods instead.
 /// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::autospy;
 

@@ -1,5 +1,6 @@
 // vim: tw=80
-//! Async method spy tests: spy! and #[autospy] with async_trait
+//! Async method spy tests: spy! and #[autospy] with async_trait, and
+//! #[autospy] with native async fn
 #![deny(warnings)]
 
 use async_trait::async_trait;
@@ -136,5 +137,59 @@ mod autospy_attr {
             block_on(spy.get("k")),
             Some("stored".to_string())
         );
+    }
+}
+
+mod native_async_fn {
+    use super::*;
+
+    #[autospy]
+    trait Service {
+        async fn get(&self, name: &str) -> String;
+    }
+
+    struct Real;
+    impl Service for Real {
+        async fn get(&self, name: &str) -> String {
+            name.to_uppercase()
+        }
+    }
+
+    pub struct Doubler;
+
+    #[autospy]
+    impl Doubler {
+        pub async fn double(&self, x: u32) -> u32 {
+            x * 2
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpyService::new(Real);
+        assert_eq!(block_on(spy.get("a")), "A");
+        let spy = SpyDoubler::new(Doubler);
+        assert_eq!(block_on(spy.double(2)), 4);
+    }
+
+    #[test]
+    fn overrides() {
+        let mut spy = SpyService::new(Real);
+        spy.expect_get()
+            .returning(|_| "mocked".to_owned());
+        assert_eq!(block_on(spy.get("a")), "mocked");
+        let mut spy = SpyDoubler::new(Doubler);
+        spy.expect_double()
+            .return_const(0u32);
+        assert_eq!(block_on(spy.double(2)), 0);
+    }
+
+    #[test]
+    fn calling_real() {
+        let mut spy = SpyService::new(Real);
+        spy.expect_get()
+            .times(1)
+            .calling_real();
+        assert_eq!(block_on(spy.get("a")), "A");
     }
 }
