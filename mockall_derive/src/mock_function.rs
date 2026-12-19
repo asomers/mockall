@@ -1373,11 +1373,14 @@ impl ToTokens for CommonExpectationsMethods<'_> {
                     #v fn spy_use_real #lg (&self, #(#argnames: &#predty, )*)
                         -> bool
                     {
+                        // Fall back to a satisfied expectation, so excess
+                        // calls fail instead of reaching the real method.
                         self.0.iter()
                             .find(|__mockall_e|
                                   __mockall_e.matches(#(#argnames, )*) &&
-                                  (!__mockall_e.is_done()
-                                   || self.0.len() == 1))
+                                  !__mockall_e.is_done())
+                            .or_else(|| self.0.iter().find(|__mockall_e|
+                                  __mockall_e.matches(#(#argnames, )*)))
                             .map_or(true, |__mockall_e|
                                   __mockall_e.spy_use_real(#(#argnames, )*))
                     }

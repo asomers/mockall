@@ -173,3 +173,45 @@ mod concretized_args {
         assert_eq!(spy.len(String::from("ab")), 2);
     }
 }
+
+mod verification {
+    use super::*;
+    use mockall::predicate::*;
+
+    #[test]
+    #[should_panic(expected = "No matching expectation found")]
+    fn never_with_other_expectations() {
+        let mut spy = SpyCalc::new(Doubler);
+        spy.expect_compute()
+            .with(eq(1))
+            .never();
+        spy.expect_compute()
+            .with(eq(2))
+            .return_const(0u32);
+        spy.compute(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "No matching expectation found")]
+    fn too_many_calls_with_other_expectations() {
+        let mut spy = SpyCalc::new(Doubler);
+        spy.expect_compute()
+            .with(eq(1))
+            .times(1)
+            .return_const(0u32);
+        spy.expect_compute()
+            .with(eq(2))
+            .return_const(0u32);
+        spy.compute(1);
+        spy.compute(1);
+    }
+
+    #[test]
+    fn unmatched_args_delegate() {
+        let mut spy = SpyCalc::new(Doubler);
+        spy.expect_compute()
+            .with(eq(1))
+            .return_const(0u32);
+        assert_eq!(spy.compute(5), 10);
+    }
+}
