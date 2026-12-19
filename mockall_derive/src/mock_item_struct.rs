@@ -219,6 +219,26 @@ fn push_generic_args(
     }
 }
 
+/// The bound that a spy's real object must satisfy to stand in for the trait
+/// implemented by `impl_`.
+fn spy_trait_bound(path: &Path, impl_: &ItemImpl) -> TypeParamBound {
+    let mut path = path.clone();
+    // The spy's associated types must be the same as the real object's, or
+    // the real methods' signatures won't match the spy's.
+    let assoc_types = impl_.items.iter()
+        .filter_map(|ii| match ii {
+            ImplItem::Type(iit) if iit.generics.params.is_empty() => {
+                let (ident, ty) = (&iit.ident, &iit.ty);
+                Some(parse_quote!(#ident = #ty))
+            },
+            _ => None
+        }).collect::<Vec<GenericArgument>>();
+    if !assoc_types.is_empty() {
+        push_generic_args(path.segments.last_mut().unwrap(), assoc_types);
+    }
+    parse_quote!(#path)
+}
+
 /// Give a trait-based spy a type parameter for the real object that it wraps.
 /// Returns the real object's type.
 fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
@@ -226,7 +246,7 @@ fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
     let mut bounds = Punctuated::<TypeParamBound, Token![+]>::new();
     for impl_ in impls.iter() {
         if let Some((_, path, _)) = &impl_.trait_ {
-            bounds.push(parse_quote!(#path));
+            bounds.push(spy_trait_bound(path, impl_));
         }
     }
     let tp: GenericParam = parse_quote!(__MockallT: #bounds);

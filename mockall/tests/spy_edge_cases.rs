@@ -215,3 +215,27 @@ mod verification {
         assert_eq!(spy.compute(5), 10);
     }
 }
+
+mod associated_types {
+    use super::*;
+
+    #[autospy(type Item=u32;)]
+    trait Source {
+        type Item;
+        fn next(&self) -> Self::Item;
+    }
+
+    struct Real;
+    impl Source for Real {
+        type Item = u32;
+        fn next(&self) -> u32 {
+            7
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpySource::new(Real);
+        assert_eq!(spy.next(), 7);
+    }
+}
