@@ -1630,6 +1630,7 @@ pub use mockall_derive::mock;
 ///   expectations.
 /// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
 ///   spied on.  Use `#[async_trait]` for async methods instead.
+/// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::spy;
 
 /// Automatically generate spy types for traits and struct impls.
@@ -1721,6 +1722,7 @@ pub use mockall_derive::spy;
 ///   expectations.
 /// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
 ///   spied on.  Use `#[async_trait]` for async methods instead.
+/// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::autospy;
 
 /// Constructor trait for building a spy from a real value.
