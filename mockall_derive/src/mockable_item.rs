@@ -37,13 +37,16 @@ pub(crate) enum MockableItem {
     Struct(Box<MockableStruct>)
 }
 
-impl From<(Attrs, Item)> for MockableItem {
-    fn from((attrs, item): (Attrs, Item)) -> MockableItem {
+impl From<(Attrs, Item, GenerateMode)> for MockableItem {
+    fn from((attrs, item, mode): (Attrs, Item, GenerateMode)) -> MockableItem {
         match item {
-            Item::Impl(item_impl) => MockableStruct::from(item_impl).into(),
-            Item::Mod(item_mod) => MockableItem::Module(MockableModule::from(item_mod)),
-            Item::Trait(trait_) => MockableStruct::from((attrs, trait_)).into(),
-            _ => panic!("automock does not support this item type"),
+            Item::Impl(item_impl) =>
+                MockableStruct::from((item_impl, mode)).into(),
+            Item::Mod(item_mod) if mode == GenerateMode::Mock =>
+                MockableItem::Module(MockableModule::from(item_mod)),
+            Item::Trait(trait_) =>
+                MockableStruct::from((attrs, trait_, mode)).into(),
+            _ => panic!("{} does not support this item type", mode.attr_name())
         }
     }
 }
@@ -51,16 +54,6 @@ impl From<(Attrs, Item)> for MockableItem {
 impl From<MockableStruct> for MockableItem {
     fn from(mock: MockableStruct) -> MockableItem {
         MockableItem::Struct(Box::new(mock))
-    }
-}
-
-impl MockableItem {
-    pub fn from_autospy(attrs: Attrs, item: Item) -> MockableItem {
-        match item {
-            Item::Impl(item_impl) => MockableStruct::from_impl_spy(item_impl).into(),
-            Item::Trait(trait_) => MockableStruct::from_trait_spy(attrs, trait_).into(),
-            _ => panic!("autospy only supports traits and struct impls"),
-        }
     }
 }
 

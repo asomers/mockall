@@ -18,8 +18,6 @@ use crate::{
     deselfify_args,
     dewhereselfify,
     find_ident_from_path,
-    gen_mock_ident,
-    gen_spy_ident,
     AttrFormatter,
 };
 
@@ -124,7 +122,7 @@ fn derive_debug() -> Attribute {
     }
 }
 
-/// Add "Mock" to the front of the named type
+/// Rename the named type to the mock or spy struct's name
 fn set_ident_in_type(ty: &mut Type, target_name: &Ident) {
     match ty {
         Type::Path(type_path) => {
@@ -350,184 +348,6 @@ pub(crate) struct MockableStruct {
 }
 
 impl MockableStruct {
-    /// Parse input for the `spy!` macro.
-    ///
-    /// Similar to the `Parse` impl for `mock!`, but:
-    /// - Uses `Spy` prefix instead of `Mock`
-    /// - Sets `generate_mode: GenerateMode::Spy`
-    /// - Rejects inherent methods (only consts allowed in the inherent block)
-    pub fn parse_spy(input: ParseStream) -> syn::parse::Result<Self> {
-        let attrs = input.call(syn::Attribute::parse_outer)?;
-        let vis: syn::Visibility = input.parse()?;
-        let original_name: syn::Ident = input.parse()?;
-        let mut generics: syn::Generics = input.parse()?;
-        let wc: Option<syn::WhereClause> = input.parse()?;
-        generics.where_clause = wc;
-        let name = gen_spy_ident(&original_name);
-        let impl_content;
-        let _brace_token = braced!(impl_content in input);
-        let mut consts = Vec::new();
-        while !impl_content.is_empty() {
-            let item: ImplItem = impl_content.parse()?;
-            match item {
-                ImplItem::Const(iic) => consts.push(iic),
-                ImplItem::Verbatim(_) | ImplItem::Fn(_) => {
-                    return Err(input.error(
-                        "spy! does not support inherent methods. \
-                         Only trait methods can be spied on."
-                    ));
-                }
-                _ => {
-                    return Err(input.error("Unsupported in this context"));
-                }
-            }
-        }
-
-        let mut impls = Vec::new();
-        while !input.is_empty() {
-            let item: Item = input.parse()?;
-            match item {
-                Item::Impl(mut ii) => {
-                    for item in ii.items.iter_mut() {
-                        if let ImplItem::Verbatim(ts) = item {
-                            let tif: TraitItemFn = parse2(ts.clone()).unwrap();
-                            let iim = tif2iif(tif, &Visibility::Inherited);
-                            *item = ImplItem::Fn(iim);
-                        }
-                    }
-                    impls.push(mockable_item_impl(ii, &name, &generics));
-                }
-                _ => return Err(input.error("Unsupported in this context")),
-            }
-        }
-
-        Ok(
-            MockableStruct {
-                attrs,
-                consts,
-                generics,
-                methods: Vec::new(),
-                name,
-                vis,
-                impls,
-                generate_mode: GenerateMode::Spy,
-                spy_real_type: None,
-            }
-        )
-    }
-
-    /// Create a MockableStruct in spy mode from an ItemTrait.
-    /// Used by `#[autospy]`.
-    pub fn from_trait_spy(attrs: Attrs, item_trait: ItemTrait) -> MockableStruct {
-        let trait_ = attrs.substitute_trait(&item_trait);
-        let mut attrs = AttrFormatter::new(&trait_.attrs)
-            .doc(true)
-            .async_trait(true)
-            .trait_variant(true)
-            .must_use(false)
-            .format();
-        attrs.push(derive_debug());
-        let vis = trait_.vis.clone();
-        let name = gen_spy_ident(&trait_.ident);
-        let generics = trait_.generics.clone();
-        let impls = vec![mockable_trait(trait_, &name, &generics)];
-        MockableStruct {
-            attrs,
-            consts: Vec::new(),
-            vis,
-            name,
-            generics,
-            methods: Vec::new(),
-            impls,
-            generate_mode: GenerateMode::Spy,
-            spy_real_type: None,
-        }
-    }
-
-    /// Create a MockableStruct in spy mode from an ItemImpl.
-    /// Used by `#[autospy]` on struct impl blocks.
-    pub fn from_impl_spy(mut item_impl: ItemImpl) -> MockableStruct {
-        let real_type = (*item_impl.self_ty).clone();
-        let name = match &*item_impl.self_ty {
-            Type::Path(type_path) => {
-                let n = find_ident_from_path(&type_path.path).0;
-                let self_generics =
-                    &type_path.path.segments.last().unwrap().arguments;
-                if let PathArguments::AngleBracketed(abga) = &self_generics {
-                    if item_impl.generics.params.len() != abga.args.len() {
-                        compile_error(item_impl.span(),
-                            "autospy does not currently support structs \
-                             with elided lifetimes");
-                    }
-                }
-                gen_spy_ident(&n)
-            },
-            x => {
-                compile_error(x.span(),
-                    "mockall_derive only supports mocking traits and structs");
-                Ident::new("", Span::call_site())
-            }
-        };
-        let mut attrs = item_impl.attrs.clone();
-        attrs.push(derive_debug());
-        let mut consts = Vec::new();
-        let generics = item_impl.generics.clone();
-        let mut methods = Vec::new();
-        let vis = Visibility::Public(Token![pub](Span::call_site()));
-        let mut impls = Vec::new();
-        let is_inherent = item_impl.trait_.is_none();
-        if let Some((bang, _path, _)) = &item_impl.trait_ {
-            if bang.is_some() {
-                compile_error(bang.span(), "Unsupported by autospy");
-            }
-
-            let mut attrs = Attrs::default();
-            for item in item_impl.items.iter() {
-                match item {
-                    ImplItem::Const(_iic) =>
-                        (),
-                    ImplItem::Fn(_meth) =>
-                        (),
-                    ImplItem::Type(ty) => {
-                        attrs.attrs.insert(ty.ident.clone(), ty.ty.clone());
-                    },
-                    x => compile_error(x.span(), "Unsupported by autospy")
-                }
-            }
-            attrs.substitute_item_impl(&mut item_impl);
-            impls.push(mockable_item_impl(item_impl, &name, &generics));
-        } else {
-            for item in item_impl.items.into_iter() {
-                match item {
-                    ImplItem::Fn(mut meth) => {
-                        mockable_method(
-                            &mut meth, &name, &item_impl.generics
-                        );
-                        methods.push(meth)
-                    },
-                    ImplItem::Const(iic) => consts.push(iic),
-                    x => compile_error(x.span(),
-                        "Unsupported by Mockall in this context"),
-                }
-            }
-        };
-        MockableStruct {
-            attrs,
-            consts,
-            generics,
-            methods,
-            name,
-            vis,
-            impls,
-            generate_mode: GenerateMode::Spy,
-            spy_real_type: if is_inherent {
-                Some(real_type)
-            } else {
-                None
-            },
-        }
-    }
-
     /// Does this struct derive Debug?
     pub fn derives_debug(&self) -> bool {
         self.attrs.iter()
@@ -546,8 +366,10 @@ impl MockableStruct {
     }
 }
 
-impl From<(Attrs, ItemTrait)> for MockableStruct {
-    fn from((attrs, item_trait): (Attrs, ItemTrait)) -> MockableStruct {
+impl From<(Attrs, ItemTrait, GenerateMode)> for MockableStruct {
+    fn from((attrs, item_trait, mode): (Attrs, ItemTrait, GenerateMode))
+        -> MockableStruct
+    {
         let trait_ = attrs.substitute_trait(&item_trait);
         // Strip "must_use" from a trait definition.  For traits, the "must_use"
         // should apply only when the trait is used like "impl Trait" or "dyn
@@ -561,7 +383,7 @@ impl From<(Attrs, ItemTrait)> for MockableStruct {
             .format();
         attrs.push(derive_debug());
         let vis = trait_.vis.clone();
-        let name = gen_mock_ident(&trait_.ident);
+        let name = mode.gen_ident(&trait_.ident);
         let generics = trait_.generics.clone();
         let impls = vec![mockable_trait(trait_, &name, &generics)];
         MockableStruct {
@@ -572,14 +394,18 @@ impl From<(Attrs, ItemTrait)> for MockableStruct {
             generics,
             methods: Vec::new(),
             impls,
-            generate_mode: GenerateMode::Mock,
+            generate_mode: mode,
             spy_real_type: None,
         }
     }
 }
 
-impl From<ItemImpl> for MockableStruct {
-    fn from(mut item_impl: ItemImpl) -> MockableStruct {
+impl From<(ItemImpl, GenerateMode)> for MockableStruct {
+    fn from((mut item_impl, mode): (ItemImpl, GenerateMode)) -> MockableStruct {
+        let attr_name = mode.attr_name();
+        let spy_real_type =
+            (mode == GenerateMode::Spy && item_impl.trait_.is_none())
+            .then(|| (*item_impl.self_ty).clone());
         let name = match &*item_impl.self_ty {
             Type::Path(type_path) => {
                 let n = find_ident_from_path(&type_path.path).0;
@@ -590,11 +416,11 @@ impl From<ItemImpl> for MockableStruct {
                         // they won't show up in the impl block's generics
                         // list.  automock can't currently handle that.
                         // https://github.com/asomers/mockall/issues/610
-                        compile_error(item_impl.span(),
-                            "automock does not currently support structs with elided lifetimes");
+                        compile_error(item_impl.span(), &format!(
+                            "{attr_name} does not currently support structs with elided lifetimes"));
                     }
                 }
-                gen_mock_ident(&n)
+                mode.gen_ident(&n)
             },
             x => {
                 compile_error(x.span(),
@@ -611,7 +437,8 @@ impl From<ItemImpl> for MockableStruct {
         let mut impls = Vec::new();
         if let Some((bang, _path, _)) = &item_impl.trait_ {
             if bang.is_some() {
-                compile_error(bang.span(), "Unsupported by automock");
+                compile_error(bang.span(),
+                    &format!("Unsupported by {attr_name}"));
             }
 
             // Substitute any associated types in this ItemImpl.
@@ -627,7 +454,8 @@ impl From<ItemImpl> for MockableStruct {
                     ImplItem::Type(ty) => {
                         attrs.attrs.insert(ty.ident.clone(), ty.ty.clone());
                     },
-                    x => compile_error(x.span(), "Unsupported by automock")
+                    x => compile_error(x.span(),
+                        &format!("Unsupported by {attr_name}"))
                 }
             }
             attrs.substitute_item_impl(&mut item_impl);
@@ -654,21 +482,24 @@ impl From<ItemImpl> for MockableStruct {
             name,
             vis,
             impls,
-            generate_mode: GenerateMode::Mock,
-            spy_real_type: None,
+            generate_mode: mode,
+            spy_real_type,
         }
     }
 }
 
-impl Parse for MockableStruct {
-    fn parse(input: ParseStream) -> syn::parse::Result<Self> {
+impl MockableStruct {
+    /// Parse the input of `mock!` or `spy!`
+    pub fn parse(input: ParseStream, mode: GenerateMode)
+        -> syn::parse::Result<Self>
+    {
         let attrs = input.call(syn::Attribute::parse_outer)?;
         let vis: syn::Visibility = input.parse()?;
         let original_name: syn::Ident = input.parse()?;
         let mut generics: syn::Generics = input.parse()?;
         let wc: Option<syn::WhereClause> = input.parse()?;
         generics.where_clause = wc;
-        let name = gen_mock_ident(&original_name);
+        let name = mode.gen_ident(&original_name);
         let impl_content;
         let _brace_token = braced!(impl_content in input);
         let mut consts = Vec::new();
@@ -676,6 +507,14 @@ impl Parse for MockableStruct {
         while !impl_content.is_empty() {
             let item: ImplItem = impl_content.parse()?;
             match item {
+                // A spy on a trait has no real inherent methods to call.
+                ImplItem::Verbatim(_) | ImplItem::Fn(_)
+                    if mode == GenerateMode::Spy =>
+                {
+                    return Err(input.error(
+                        "spy! does not support inherent methods.  Only trait methods can be spied on."
+                    ));
+                }
                 ImplItem::Verbatim(ts) => {
                     let tivf: TraitItemVFn = parse2(ts)?;
                     let mut iim = tif2iif(tivf.tif, &tivf.vis);
@@ -718,7 +557,7 @@ impl Parse for MockableStruct {
                 name,
                 vis,
                 impls,
-                generate_mode: GenerateMode::Mock,
+                generate_mode: mode,
                 spy_real_type: None,
             }
         )
