@@ -1715,6 +1715,8 @@ pub use mockall_derive::spy;
 ///
 /// * `#[autospy]` does not support modules.  For module-level mocking,
 ///   use [`mock!`] instead.
+/// * If the struct has its own `new` method, the spy keeps that method
+///   and has no `new(real)` constructor.  Use [`IntoSpy::into_spy`] instead.
 /// * Static methods do not delegate; they behave like regular mock
 ///   expectations.
 /// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be

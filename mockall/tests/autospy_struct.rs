@@ -47,3 +47,25 @@ fn into_spy_works() {
     let spy: SpyFoo = real.into_spy();
     assert_eq!(spy.double(10), 20);
 }
+
+mod with_constructor {
+    use mockall::*;
+
+    pub struct Bar(u32);
+
+    #[autospy]
+    impl Bar {
+        pub fn new(x: u32) -> Self {
+            Bar(x)
+        }
+        pub fn get(&self) -> u32 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn into_spy_works() {
+        let spy: SpyBar = Bar::new(3).into_spy();
+        assert_eq!(spy.get(), 3);
+    }
+}

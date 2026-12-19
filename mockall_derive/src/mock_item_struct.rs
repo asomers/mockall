@@ -168,16 +168,20 @@ impl MockItemStruct {
     }
 
     fn new_method(&self) -> impl ToTokens {
-        if let Some(real_ty) = &self.real_type {
+        if self.has_new {
+            TokenStream::new()
+        } else if let Some(real_ty) = &self.real_type {
             quote!(
                 /// Create a new spy that wraps the given real object.
+                ///
+                /// This method will not be generated if the real struct
+                /// already has a `new` method.  Use `IntoSpy::into_spy`
+                /// instead.
                 pub fn new(__mockall_real: #real_ty) -> Self {
                     <Self as ::mockall::SpyFrom<#real_ty>>::spy_from(
                         __mockall_real)
                 }
             )
-        } else if self.has_new {
-            TokenStream::new()
         } else {
             quote!(
                 /// Create a new mock object with no expectations.
