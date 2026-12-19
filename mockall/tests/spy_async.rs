@@ -7,8 +7,6 @@ use async_trait::async_trait;
 use futures::executor::block_on;
 use mockall::*;
 
-// ── spy! with async_trait ───────────────────────────────────────────
-
 #[async_trait]
 trait AsyncCalc: Send + Sync {
     async fn compute(&self, x: u32) -> u32;
@@ -73,14 +71,10 @@ mod spy_macro {
         let mut spy = SpyCalc::new(RealCalc);
         spy.expect_compute()
             .returning(|_| 999);
-        // overridden
         assert_eq!(block_on(spy.compute(1)), 999);
-        // non-overridden still delegates
         assert_eq!(block_on(spy.greet("rust")), "hello rust");
     }
 }
-
-// ── #[autospy] with async_trait ─────────────────────────────────────
 
 #[autospy]
 #[async_trait]

@@ -210,7 +210,6 @@ impl MockItemStruct {
     }
 }
 
-/// Append generic arguments to a path segment
 fn push_generic_args(
     seg: &mut PathSegment,
     args: impl IntoIterator<Item = GenericArgument>)

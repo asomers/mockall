@@ -405,7 +405,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Set the generation mode for this function
     pub fn generate_mode(&mut self, generate_mode: GenerateMode) -> &mut Self {
         self.generate_mode = generate_mode;
         self
@@ -495,7 +494,6 @@ pub(crate) struct MockFunction {
     struct_: Option<Ident>,
     /// Generics of the parent structure
     struct_generics: Generics,
-    /// What kind of struct to generate
     generate_mode: GenerateMode,
     /// Name of this method's trait, if the method comes from a trait
     trait_: Option<Ident>,
@@ -647,8 +645,7 @@ impl MockFunction {
                 ),
                 Some(tit) if is_future(tit) => {
                     // The real future may borrow from any argument, so it
-                    // can't be boxed like the expectation's.  Await whichever
-                    // one applies instead.
+                    // can't be boxed like the expectation's.
                     sig.output = parse_quote!(-> #tit);
                     quote!(
                         let __mockall_fut = if #use_real {
@@ -667,7 +664,7 @@ impl MockFunction {
                     )
                 },
                 Some(tit) => {
-                    // Box the real value like the expectation's, but let it
+                    // Unlike the expectation's value, the real one may
                     // borrow from self.
                     let mut tit = tit.clone();
                     let has_lifetime = tit.bounds.iter()

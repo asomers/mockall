@@ -499,7 +499,6 @@ fn real_type_param() -> Ident {
     format_ident!("__MockallT")
 }
 
-/// Is this "impl trait" type a Future?
 fn is_future(tit: &TypeImplTrait) -> bool {
     tit.bounds.iter().any(|tpb| matches!(tpb,
         TypeParamBound::Trait(tb) if tb.path.segments.last()
@@ -1101,7 +1100,6 @@ fn gen_keyid(g: &Generics) -> impl ToTokens {
     }
 }
 
-/// Controls what kind of struct is generated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GenerateMode {
     Mock,
@@ -1109,7 +1107,6 @@ pub(crate) enum GenerateMode {
 }
 
 impl GenerateMode {
-    /// Name of the attribute macro that generates this kind of struct
     fn attr_name(self) -> &'static str {
         match self {
             GenerateMode::Mock => "automock",
@@ -1117,8 +1114,6 @@ impl GenerateMode {
         }
     }
 
-    /// Generate the struct's identifier from the regular one: eg "Foo" =>
-    /// "MockFoo" or "SpyFoo"
     fn gen_ident(self, ident: &Ident) -> Ident {
         match self {
             GenerateMode::Mock => gen_mock_ident(ident),

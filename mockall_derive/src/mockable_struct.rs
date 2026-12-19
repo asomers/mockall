@@ -123,7 +123,6 @@ fn derive_debug() -> Attribute {
     }
 }
 
-/// Rename the named type to the mock or spy struct's name
 fn set_ident_in_type(ty: &mut Type, target_name: &Ident) {
     match ty {
         Type::Path(type_path) => {
@@ -358,7 +357,6 @@ pub(crate) struct MockableStruct {
     pub name: Ident,
     pub vis: Visibility,
     pub impls: Vec<ItemImpl>,
-    /// What kind of struct to generate
     pub generate_mode: GenerateMode,
     /// For struct impl spy mode, the concrete type of the wrapped value.
     /// `None` for trait-based spies and all mocks.

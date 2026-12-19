@@ -51,9 +51,7 @@ fn override_one_trait_delegate_other() {
     let mut spy = SpyBar::new(real);
     spy.expect_beta()
         .returning(|| "mocked".to_string());
-    // TraitB overridden
     assert_eq!(spy.beta(), "mocked");
-    // TraitA still delegates
     assert_eq!(spy.alpha(5), 105);
 }
 

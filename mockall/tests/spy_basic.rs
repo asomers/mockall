@@ -56,9 +56,7 @@ mod partial_mock {
         let mut spy = SpyFoo::new(real);
         spy.expect_other()
             .returning(|_| true);
-        // overridden method returns mock value
         assert!(spy.other("test"));
-        // non-overridden method still delegates
         assert_eq!(spy.method(10), 20);
     }
 }
@@ -73,7 +71,6 @@ mod calling_real {
         spy.expect_method()
             .times(1)
             .calling_real();
-        // Should delegate to real AND record the call
         assert_eq!(spy.method(5), 10);
     }
 }
@@ -110,7 +107,6 @@ mod checkpoint {
             .returning(|_| 999);
         assert_eq!(spy.method(1), 999);
         spy.checkpoint();
-        // After checkpoint, should delegate to real again
         assert_eq!(spy.method(5), 10);
     }
 }
