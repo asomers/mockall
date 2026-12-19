@@ -5,6 +5,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
     *,
+    punctuated::Punctuated,
     spanned::Spanned
 };
 
@@ -142,11 +143,8 @@ pub(crate) struct MockItemStruct {
     /// Is this a whole MockStruct or just a substructure for a trait impl?
     traits: Vec<MockTrait>,
     vis: Visibility,
-    /// What kind of struct to generate
-    generate_mode: GenerateMode,
-    /// For struct impl spy mode, the concrete type of the wrapped value.
-    /// `None` for trait-based spies (which use `__MockallT`) and all mocks.
-    spy_real_type: Option<Type>,
+    /// Type of the real object that a spy wraps.  `None` for mocks.
+    real_type: Option<Type>,
 }
 
 impl MockItemStruct {
@@ -170,7 +168,15 @@ impl MockItemStruct {
     }
 
     fn new_method(&self) -> impl ToTokens {
-        if self.has_new {
+        if let Some(real_ty) = &self.real_type {
+            quote!(
+                /// Create a new spy that wraps the given real object.
+                pub fn new(__mockall_real: #real_ty) -> Self {
+                    <Self as ::mockall::SpyFrom<#real_ty>>::spy_from(
+                        __mockall_real)
+                }
+            )
+        } else if self.has_new {
             TokenStream::new()
         } else {
             quote!(
@@ -197,6 +203,50 @@ impl MockItemStruct {
     }
 }
 
+/// Append generic arguments to a path segment
+fn push_generic_args(
+    seg: &mut PathSegment,
+    args: impl IntoIterator<Item = GenericArgument>)
+{
+    match &mut seg.arguments {
+        PathArguments::None => {
+            let args = args.into_iter();
+            seg.arguments = PathArguments::AngleBracketed(
+                parse_quote!(<#(#args),*>));
+        },
+        PathArguments::AngleBracketed(abga) => abga.args.extend(args),
+        PathArguments::Parenthesized(_) => ()
+    }
+}
+
+/// Give a trait-based spy a type parameter for the real object that it wraps.
+/// Returns the real object's type.
+fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
+{
+    let mut bounds = Punctuated::<TypeParamBound, Token![+]>::new();
+    for impl_ in impls.iter() {
+        if let Some((_, path, _)) = &impl_.trait_ {
+            bounds.push(parse_quote!(#path));
+        }
+    }
+    let tp: GenericParam = parse_quote!(__MockallT: #bounds);
+    for g in std::iter::once(generics)
+        .chain(impls.iter_mut().map(|impl_| &mut impl_.generics))
+    {
+        g.lt_token.get_or_insert_with(Default::default);
+        g.gt_token.get_or_insert_with(Default::default);
+        g.params.push(tp.clone());
+    }
+    for impl_ in impls.iter_mut() {
+        if let Type::Path(type_path) = &mut *impl_.self_ty {
+            if let Some(seg) = type_path.path.segments.last_mut() {
+                push_generic_args(seg, [parse_quote!(__MockallT)]);
+            }
+        }
+    }
+    parse_quote!(__MockallT)
+}
+
 impl From<MockableStruct> for MockItemStruct {
     fn from(mut mockable: MockableStruct) -> MockItemStruct {
         let auto_debug = mockable.derives_debug();
@@ -205,99 +255,13 @@ impl From<MockableStruct> for MockItemStruct {
         let struct_name = &mockable.name;
         let vis = mockable.vis;
         let generate_mode = mockable.generate_mode;
-
-        // For trait-based spy mode, add __MockallT generic parameter with
-        // trait bounds.  For struct impl spy mode (spy_real_type is Some),
-        // we use the concrete type instead.
-        if generate_mode == GenerateMode::Spy
-            && mockable.spy_real_type.is_none()
-        {
-            let mut trait_bounds =
-                syn::punctuated::Punctuated::<TypeParamBound, Token![+]>::new();
-            for impl_ in &mockable.impls {
-                if let Some((_, path, _)) = &impl_.trait_ {
-                    trait_bounds.push(TypeParamBound::Trait(TraitBound {
-                        paren_token: None,
-                        modifier: TraitBoundModifier::None,
-                        lifetimes: None,
-                        path: path.clone(),
-                    }));
-                }
-            }
-            let tp = TypeParam {
-                attrs: Vec::new(),
-                ident: format_ident!("__MockallT"),
-                colon_token: Some(Token![:](proc_macro2::Span::call_site())),
-                bounds: trait_bounds.clone(),
-                eq_token: None,
-                default: None,
-            };
-            generics.lt_token
-                .get_or_insert(Token![<](proc_macro2::Span::call_site()));
-            generics.gt_token
-                .get_or_insert(Token![>](proc_macro2::Span::call_site()));
-            generics.params.push(GenericParam::Type(tp));
-
-            // Update each impl block to include __MockallT in self_ty
-            // and in the impl's own generics
-            for impl_ in mockable.impls.iter_mut() {
-                // Add __MockallT generic parameter to impl generics
-                let impl_tp = TypeParam {
-                    attrs: Vec::new(),
-                    ident: format_ident!("__MockallT"),
-                    colon_token: Some(Token![:](
-                        proc_macro2::Span::call_site(),
-                    )),
-                    bounds: trait_bounds.clone(),
-                    eq_token: None,
-                    default: None,
-                };
-                impl_.generics.lt_token.get_or_insert(
-                    Token![<](proc_macro2::Span::call_site()),
-                );
-                impl_.generics.gt_token.get_or_insert(
-                    Token![>](proc_macro2::Span::call_site()),
-                );
-                impl_.generics.params.push(GenericParam::Type(impl_tp));
-
-                // Add <__MockallT> to self_ty path arguments
-                if let Type::Path(ref mut type_path) = *impl_.self_ty {
-                    if let Some(seg) = type_path.path.segments.last_mut() {
-                        let args = &mut seg.arguments;
-                        match args {
-                            PathArguments::None => {
-                                let mockall_t: Type =
-                                    syn::parse_quote!(__MockallT);
-                                *args = PathArguments::AngleBracketed(
-                                    AngleBracketedGenericArguments {
-                                        colon2_token: None,
-                                        lt_token: Token![<](
-                                            proc_macro2::Span::call_site(),
-                                        ),
-                                        args: {
-                                            let mut p = syn::punctuated::Punctuated::new();
-                                            p.push(GenericArgument::Type(
-                                                mockall_t,
-                                            ));
-                                            p
-                                        },
-                                        gt_token: Token![>](
-                                            proc_macro2::Span::call_site(),
-                                        ),
-                                    },
-                                );
-                            }
-                            PathArguments::AngleBracketed(ref mut ab) => {
-                                let mockall_t: Type =
-                                    syn::parse_quote!(__MockallT);
-                                ab.args.push(GenericArgument::Type(mockall_t));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
+        let real_type = match (generate_mode, mockable.spy_real_type) {
+            (GenerateMode::Mock, _) => None,
+            (GenerateMode::Spy, Some(ty)) => Some(ty),
+            (GenerateMode::Spy, None) => Some(
+                add_real_type_param(&mut generics, &mut mockable.impls)
+            ),
+        };
 
         let has_new = mockable.methods.iter()
             .any(|meth| meth.sig.ident == "new") ||
@@ -338,8 +302,7 @@ impl From<MockableStruct> for MockItemStruct {
             name: mockable.name,
             traits,
             vis,
-            generate_mode,
-            spy_real_type: mockable.spy_real_type,
+            real_type,
         }
     }
 }
@@ -404,19 +367,9 @@ impl ToTokens for MockItemStruct {
                 quote!(#(#attrs)* #fieldname: #tyname #tg)
             }).collect::<Vec<_>>();
         field_definitions.extend(self.methods.field_definitions(modname));
-        // In spy mode, add the __mockall_real field instead of phantom fields
-        if self.generate_mode == GenerateMode::Spy {
-            if let Some(ref real_ty) = self.spy_real_type {
-                field_definitions.push(
-                    quote!(__mockall_real: #real_ty)
-                );
-            } else {
-                field_definitions.push(
-                    quote!(__mockall_real: __MockallT)
-                );
-            }
-        } else {
-            field_definitions.extend(self.phantom_fields());
+        field_definitions.extend(self.phantom_fields());
+        if let Some(real_ty) = &self.real_type {
+            field_definitions.push(quote!(__mockall_real: #real_ty));
         }
         let mut default_inits = substructs.iter()
             .filter(|ss| !ss.all_static())
@@ -429,9 +382,7 @@ impl ToTokens for MockItemStruct {
                 quote!(#(#attrs)* #fieldname: Default::default())
             }).collect::<Vec<_>>();
         default_inits.extend(self.methods.default_inits());
-        if self.generate_mode == GenerateMode::Mock {
-            default_inits.extend(self.phantom_default_inits());
-        }
+        default_inits.extend(self.phantom_default_inits());
         let trait_impls = self.traits.iter()
             .map(|trait_| {
                 let modname = format_ident!("{}_{}", &self.modname,
@@ -439,77 +390,20 @@ impl ToTokens for MockItemStruct {
                 trait_.trait_impl(&modname)
             }).collect::<Vec<_>>();
         let vis = &self.vis;
-
-        // Generate the struct definition and impl
-        if self.generate_mode == GenerateMode::Spy {
-            // Spy mode: no Default impl, custom new() that takes real value
-            let real_ty: TokenStream = if let Some(ref ty) = self.spy_real_type {
-                quote!(#ty)
-            } else {
-                quote!(__MockallT)
-            };
+        let default_impl = if let Some(real_ty) = &self.real_type {
             quote!(
-                #[allow(non_snake_case)]
-                #[allow(missing_docs)]
-                pub mod #modname {
-                    use super::*;
-                    #(#priv_mods)*
-                }
-                #[allow(non_camel_case_types)]
-                #[allow(non_snake_case)]
-                #[allow(missing_docs)]
-                #[allow(clippy::struct_field_names)]
-                #(#attrs)*
-                #vis struct #struct_name #ig #wc
-                {
-                    #(#field_definitions),*
-                }
-                #debug_impl
-                #(#substructs)*
-                impl #ig #struct_name #tg #wc {
-                    #(#consts)*
-                    #(#calls)*
-                    #(#contexts)*
-                    #(#expects)*
-                    /// Create a new spy wrapping the given real value.
-                    pub fn new(__mockall_real: #real_ty) -> Self {
+                impl #ig ::mockall::SpyFrom<#real_ty> for #struct_name #tg #wc {
+                    #[allow(clippy::default_trait_access)]
+                    fn spy_from(__mockall_real: #real_ty) -> Self {
                         Self {
                             __mockall_real,
                             #(#default_inits),*
                         }
                     }
-                    /// Validate that all current expectations for all methods
-                    /// have been satisfied, and discard them.
-                    pub fn checkpoint(&mut self) {
-                        #(#substruct_expectations)*
-                        #(#method_checkpoints)*
-                    }
                 }
-                #(#trait_impls)*
-                impl #ig ::mockall::SpyFrom<#real_ty> for #struct_name #tg #wc {
-                    fn spy_from(real: #real_ty) -> Self {
-                        #struct_name::new(real)
-                    }
-                }
-            ).to_tokens(tokens);
+            )
         } else {
             quote!(
-                #[allow(non_snake_case)]
-                #[allow(missing_docs)]
-                pub mod #modname {
-                    use super::*;
-                    #(#priv_mods)*
-                }
-                #[allow(non_camel_case_types)]
-                #[allow(non_snake_case)]
-                #[allow(missing_docs)]
-                #[allow(clippy::struct_field_names)]
-                #(#attrs)*
-                #vis struct #struct_name #ig #wc
-                {
-                    #(#field_definitions),*
-                }
-                #debug_impl
                 impl #ig ::std::default::Default for #struct_name #tg #wc {
                     #[allow(clippy::default_trait_access)]
                     fn default() -> Self {
@@ -518,23 +412,42 @@ impl ToTokens for MockItemStruct {
                         }
                     }
                 }
-                #(#substructs)*
-                impl #ig #struct_name #tg #wc {
-                    #(#consts)*
-                    #(#calls)*
-                    #(#contexts)*
-                    #(#expects)*
-                    /// Validate that all current expectations for all methods have
-                    /// been satisfied, and discard them.
-                    pub fn checkpoint(&mut self) {
-                        #(#substruct_expectations)*
-                        #(#method_checkpoints)*
-                    }
-                    #new_method
+            )
+        };
+        quote!(
+            #[allow(non_snake_case)]
+            #[allow(missing_docs)]
+            pub mod #modname {
+                use super::*;
+                #(#priv_mods)*
+            }
+            #[allow(non_camel_case_types)]
+            #[allow(non_snake_case)]
+            #[allow(missing_docs)]
+            #[allow(clippy::struct_field_names)]
+            #(#attrs)*
+            #vis struct #struct_name #ig #wc
+            {
+                #(#field_definitions),*
+            }
+            #debug_impl
+            #default_impl
+            #(#substructs)*
+            impl #ig #struct_name #tg #wc {
+                #(#consts)*
+                #(#calls)*
+                #(#contexts)*
+                #(#expects)*
+                /// Validate that all current expectations for all methods have
+                /// been satisfied, and discard them.
+                pub fn checkpoint(&mut self) {
+                    #(#substruct_expectations)*
+                    #(#method_checkpoints)*
                 }
-                #(#trait_impls)*
-            ).to_tokens(tokens);
-        }
+                #new_method
+            }
+            #(#trait_impls)*
+        ).to_tokens(tokens);
     }
 }
 
