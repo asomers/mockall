@@ -494,6 +494,11 @@ fn recorded_impl_trait(attr: &Attribute) -> Option<TypeImplTrait> {
     }
 }
 
+/// The type parameter that a trait-based spy has for its real object
+fn real_type_param() -> Ident {
+    format_ident!("__MockallT")
+}
+
 /// Is this "impl trait" type a Future?
 fn is_future(tit: &TypeImplTrait) -> bool {
     tit.bounds.iter().any(|tpb| matches!(tpb,

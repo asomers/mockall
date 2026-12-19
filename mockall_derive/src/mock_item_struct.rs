@@ -18,6 +18,7 @@ use crate::{
     is_future,
     mock_function::{self, MockFunction},
     mock_trait::MockTrait,
+    real_type_param,
     recorded_impl_trait
 };
 
@@ -279,7 +280,8 @@ fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
     if needs_static {
         bounds.push(parse_quote!('static));
     }
-    let tp: GenericParam = parse_quote!(__MockallT: #bounds);
+    let real = real_type_param();
+    let tp: GenericParam = parse_quote!(#real: #bounds);
     for g in std::iter::once(generics)
         .chain(impls.iter_mut().map(|impl_| &mut impl_.generics))
     {
@@ -290,11 +292,11 @@ fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
     for impl_ in impls.iter_mut() {
         if let Type::Path(type_path) = &mut *impl_.self_ty {
             if let Some(seg) = type_path.path.segments.last_mut() {
-                push_generic_args(seg, [parse_quote!(__MockallT)]);
+                push_generic_args(seg, [parse_quote!(#real)]);
             }
         }
     }
-    parse_quote!(__MockallT)
+    parse_quote!(#real)
 }
 
 impl From<MockableStruct> for MockItemStruct {

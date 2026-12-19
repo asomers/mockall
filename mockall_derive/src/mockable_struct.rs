@@ -18,6 +18,7 @@ use crate::{
     deselfify_args,
     dewhereselfify,
     find_ident_from_path,
+    real_type_param,
     AttrFormatter,
 };
 
@@ -141,6 +142,19 @@ fn set_ident_in_type(ty: &mut Type, target_name: &Ident) {
     };
 }
 
+/// The generics of `Self` in the methods of a mocked or spied trait.  A spy
+/// has a type parameter for its real object after the trait's own.
+fn self_generics(generics: &Generics, mode: GenerateMode) -> Generics {
+    let mut generics = generics.clone();
+    if mode == GenerateMode::Spy {
+        let real = real_type_param();
+        generics.lt_token.get_or_insert_with(Default::default);
+        generics.gt_token.get_or_insert_with(Default::default);
+        generics.params.push(parse_quote!(#real));
+    }
+    generics
+}
+
 /// Performs transformations on the ItemImpl to make it mockable
 fn mockable_item_impl(mut impl_: ItemImpl, name: &Ident, generics: &Generics)
     -> ItemImpl
@@ -188,14 +202,18 @@ fn mockable_trait_method(
 }
 
 /// Generates a mockable item impl from a trait method definition
-fn mockable_trait(trait_: ItemTrait, name: &Ident, generics: &Generics)
+fn mockable_trait(
+    trait_: ItemTrait,
+    name: &Ident,
+    generics: &Generics,
+    self_generics: &Generics)
     -> ItemImpl
 {
     let items = trait_.items.into_iter()
     .map(|ti| {
         match ti {
             TraitItem::Fn(mut tif) => {
-                mockable_trait_method(&mut tif, name, generics);
+                mockable_trait_method(&mut tif, name, self_generics);
                 ImplItem::Fn(tif2iif(tif, &Visibility::Inherited))
             },
             TraitItem::Const(tic) => {
@@ -385,7 +403,10 @@ impl From<(Attrs, ItemTrait, GenerateMode)> for MockableStruct {
         let vis = trait_.vis.clone();
         let name = mode.gen_ident(&trait_.ident);
         let generics = trait_.generics.clone();
-        let impls = vec![mockable_trait(trait_, &name, &generics)];
+        let self_generics = self_generics(&generics, mode);
+        let impls = vec![
+            mockable_trait(trait_, &name, &generics, &self_generics)
+        ];
         MockableStruct {
             attrs,
             consts: Vec::new(),
@@ -459,7 +480,8 @@ impl From<(ItemImpl, GenerateMode)> for MockableStruct {
                 }
             }
             attrs.substitute_item_impl(&mut item_impl);
-            impls.push(mockable_item_impl(item_impl, &name, &generics));
+            let self_generics = self_generics(&generics, mode);
+            impls.push(mockable_item_impl(item_impl, &name, &self_generics));
         } else {
             for item in item_impl.items.into_iter() {
                 match item {
@@ -528,6 +550,7 @@ impl MockableStruct {
             }
         }
 
+        let self_generics = self_generics(&generics, mode);
         let mut impls = Vec::new();
         while !input.is_empty() {
             let item: Item = input.parse()?;
@@ -542,7 +565,7 @@ impl MockableStruct {
                             *item = ImplItem::Fn(iim);
                         }
                     }
-                    impls.push(mockable_item_impl(ii, &name, &generics));
+                    impls.push(mockable_item_impl(ii, &name, &self_generics));
                 }
                 _ => return Err(input.error("Unsupported in this context")),
             }

@@ -1,5 +1,5 @@
 // vim: tw=80
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
     *,
@@ -631,9 +631,11 @@ impl MockFunction {
                     quote!(#(#argnames,)*)
                 )
             };
-            let real_call = quote!(
-                self.__mockall_real.#name(#(#argnames,)*) #await_token
-            );
+            let real_args = argnames.iter().zip(call_argty.iter())
+                .map(|(argname, ty)| self.spy_real_arg(argname, ty));
+            let real_call = self.spy_output(quote!(
+                self.__mockall_real.#name(#(#real_args,)*) #await_token
+            ));
             let mock_call = quote!(
                 #deref #expectations.#call #tbf(#mock_args)
             );
@@ -708,6 +710,94 @@ impl MockFunction {
                 }
 
             )
+        }
+    }
+
+    /// Is this the type that replaced `Self`?
+    fn is_self(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Path(tp) if tp.qself.is_none() &&
+            tp.path.segments.len() == 1 &&
+            Some(&tp.path.segments[0].ident) == self.struct_.as_ref())
+    }
+
+    /// Does the type that replaced `Self` appear in these tokens?
+    fn names_self(&self, tokens: TokenStream) -> bool {
+        tokens.into_iter().any(|tt| match tt {
+            TokenTree::Ident(ident) => Some(&ident) == self.struct_.as_ref(),
+            TokenTree::Group(group) => self.names_self(group.stream()),
+            _ => false
+        })
+    }
+
+    /// Is this the type named `name` with `Self` as its first argument?
+    fn holds_self(&self, ty: &Type, name: &str) -> bool {
+        let seg = match ty {
+            Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last(),
+            _ => None
+        };
+        seg.is_some_and(|seg| seg.ident == name && matches!(&seg.arguments,
+            PathArguments::AngleBracketed(abga) if matches!(abga.args.first(),
+                Some(GenericArgument::Type(arg)) if self.is_self(arg))))
+    }
+
+    /// Is the receiver a spy by value?
+    fn consumes_self(&self) -> bool {
+        self.sig.receiver().is_some_and(|r| r.reference.is_none() &&
+            (r.colon_token.is_none() || self.is_self(&r.ty)))
+    }
+
+    /// The argument that a spy passes to its real method.  Where the spy
+    /// takes another spy, the real method wants that spy's real object.
+    fn spy_real_arg(&self, argname: &Pat, ty: &Type) -> TokenStream {
+        match ty {
+            ty if self.is_self(ty) => quote!(#argname.__mockall_real),
+            Type::Reference(tr) if self.is_self(&tr.elem) => {
+                let mutability = &tr.mutability;
+                quote!(& #mutability #argname.__mockall_real)
+            },
+            ty if self.names_self(ty.to_token_stream()) => {
+                compile_error(ty.span(),
+                    "Mockall cannot spy on a method with this argument.  It can only pass `Self`, `&Self`, and `&mut Self` on to the real method");
+                quote!(#argname)
+            },
+            _ => quote!(#argname)
+        }
+    }
+
+    /// Turn what the real method returned into what the spy returns.  Where
+    /// the real method returns a real object, the spy returns a spy.
+    fn spy_output(&self, real: TokenStream) -> TokenStream {
+        let ty = match &self.sig.output {
+            ReturnType::Type(_, ty)
+                if self.names_self(ty.to_token_stream()) => ty,
+            _ => return real
+        };
+        // A spy that the method consumes keeps its expectations.
+        let wrap = |real: TokenStream| if self.consumes_self() {
+            quote!(Self { __mockall_real: #real, ..self })
+        } else {
+            quote!(::mockall::SpyFrom::spy_from(#real))
+        };
+        let wrapped = wrap(quote!(__mockall_r));
+        if self.is_self(ty) {
+            wrap(real)
+        } else if self.holds_self(ty, "Option") {
+            quote!(match #real {
+                ::std::option::Option::Some(__mockall_r) =>
+                    ::std::option::Option::Some(#wrapped),
+                ::std::option::Option::None => ::std::option::Option::None,
+            })
+        } else if self.holds_self(ty, "Result") {
+            quote!(match #real {
+                ::std::result::Result::Ok(__mockall_r) =>
+                    ::std::result::Result::Ok(#wrapped),
+                ::std::result::Result::Err(__mockall_e) =>
+                    ::std::result::Result::Err(__mockall_e),
+            })
+        } else {
+            compile_error(ty.span(),
+                "Mockall cannot spy on a method with this return type.  It can only turn `Self`, `Option<Self>`, and `Result<Self, _>` from the real method into spies");
+            real
         }
     }
 

@@ -1177,6 +1177,35 @@
 //! # }
 //! ```
 //!
+//! A spy stands in for `Self` in a method's signature.  Where the real
+//! method takes `Self`, the spy takes another spy.  Where the real method
+//! returns `Self`, the spy returns a new spy that wraps the returned object.
+//!
+//! ```
+//! # use mockall::*;
+//! #[autospy]
+//! trait Shape {
+//!     fn scaled(&self, by: u32) -> Self;
+//!     fn same(&self, other: &Self) -> bool;
+//! }
+//!
+//! struct Square(u32);
+//! impl Shape for Square {
+//!     fn scaled(&self, by: u32) -> Self { Square(self.0 * by) }
+//!     fn same(&self, other: &Self) -> bool { self.0 == other.0 }
+//! }
+//!
+//! # fn main() {
+//! let spy = SpyShape::new(Square(2));
+//! let scaled: SpyShape<Square> = spy.scaled(3);
+//! assert!(scaled.same(&SpyShape::new(Square(6))));
+//! # }
+//! ```
+//!
+//! The new spy has no expectations.  A method that takes `self` by value is
+//! different.  The spy that it returns keeps the expectations of the spy that
+//! it consumed, so a chain of builder methods works on one spy.
+//!
 //! For more complex cases, there is [`spy!`].  See the [`spy!`] and
 //! [`#[autospy]`](attr.autospy.html) documentation for full details.
 //!
@@ -1630,7 +1659,9 @@ pub use mockall_derive::mock;
 ///   expectations.
 /// * A method that returns `impl Trait` cannot take arguments that borrow,
 ///   such as `&str`, unless it returns `impl Future`.
-/// * Methods that name `Self` in their signature cannot be spied on.
+/// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
+///   A return type may name it only as `Self`, `Option<Self>` or
+///   `Result<Self, _>`.
 pub use mockall_derive::spy;
 
 /// Automatically generate spy types for traits and struct impls.
@@ -1723,7 +1754,9 @@ pub use mockall_derive::spy;
 /// * A method that returns `impl Trait` cannot take arguments that borrow,
 ///   such as `&str`, unless it returns `impl Future`.  Struct impls in the
 ///   2021 edition do not have this restriction.
-/// * Methods that name `Self` in their signature cannot be spied on.
+/// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
+///   A return type may name it only as `Self`, `Option<Self>` or
+///   `Result<Self, _>`.
 pub use mockall_derive::autospy;
 
 /// Constructor trait for building a spy from a real value.
