@@ -474,6 +474,34 @@ fn deimplify(rt: &mut ReturnType) {
     }
 }
 
+/// Like `deimplify`, but record the original type in a pseudo-attribute.  A
+/// spy needs it to return what the real method returns.
+fn deimplify_method(attrs: &mut Vec<Attribute>, rt: &mut ReturnType) {
+    if let ReturnType::Type(_, ty) = rt {
+        if let Type::ImplTrait(tit) = &**ty {
+            attrs.push(parse_quote!(#[__mockall_impl_trait(#tit)]));
+        }
+    }
+    deimplify(rt);
+}
+
+/// The type recorded by `deimplify_method`, if this Attribute holds one.
+fn recorded_impl_trait(attr: &Attribute) -> Option<TypeImplTrait> {
+    if attr.path().is_ident("__mockall_impl_trait") {
+        attr.parse_args().ok()
+    } else {
+        None
+    }
+}
+
+/// Is this "impl trait" type a Future?
+fn is_future(tit: &TypeImplTrait) -> bool {
+    tit.bounds.iter().any(|tpb| matches!(tpb,
+        TypeParamBound::Trait(tb) if tb.path.segments.last()
+            .is_some_and(|seg| seg.ident == "Future")
+    ))
+}
+
 /// Remove any generics that place constraints on Self.
 fn dewhereselfify(generics: &mut Generics) {
     if let Some(ref mut wc) = &mut generics.where_clause {

@@ -1149,9 +1149,8 @@
 //! # }
 //! ```
 //!
-//! Spies work with async methods too, whether they use `#[async_trait]`
-//! or native `async fn`.  Methods returning `impl Future` cannot be spied
-//! on directly.
+//! Spies work with async methods too, whether they use `#[async_trait]`,
+//! native `async fn`, or return `impl Future`.
 //!
 //! ```
 //! # use mockall::*;
@@ -1629,8 +1628,8 @@ pub use mockall_derive::mock;
 ///   [`#[autospy]`](attr.autospy.html) for inherent methods.
 /// * Static methods do not delegate; they behave like regular mock
 ///   expectations.
-/// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
-///   spied on.  Use `async fn` for async methods instead.
+/// * A method that returns `impl Trait` cannot take arguments that borrow,
+///   such as `&str`, unless it returns `impl Future`.
 /// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::spy;
 
@@ -1721,8 +1720,9 @@ pub use mockall_derive::spy;
 ///   and has no `new(real)` constructor.  Use [`IntoSpy::into_spy`] instead.
 /// * Static methods do not delegate; they behave like regular mock
 ///   expectations.
-/// * Methods returning `impl Trait` (e.g. `impl Future`) cannot be
-///   spied on.  Use `async fn` for async methods instead.
+/// * A method that returns `impl Trait` cannot take arguments that borrow,
+///   such as `&str`, unless it returns `impl Future`.  Struct impls in the
+///   2021 edition do not have this restriction.
 /// * Methods that name `Self` in their signature cannot be spied on.
 pub use mockall_derive::autospy;
 

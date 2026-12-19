@@ -15,13 +15,16 @@ use crate::{
     compile_error,
     concretize_args,
     declosurefy,
+    deimplify,
     expectation_visibility,
     gen_keyid,
     is_concretize,
+    is_future,
     lifetimes_to_generic_params,
     lifetimes_to_generics,
     merge_generics,
     pat_is_self,
+    recorded_impl_trait,
     split_lifetimes,
     staticize,
     supersuperfy,
@@ -328,12 +331,17 @@ impl<'a> Builder<'a> {
             .map(|tp| tp.ident.clone())
             .collect();
         let call_levels = self.call_levels.unwrap_or(self.levels);
+        let impl_trait = self.attrs.iter().find_map(recorded_impl_trait);
+        let attrs = self.attrs.iter()
+            .filter(|attr| recorded_impl_trait(attr).is_none())
+            .cloned()
+            .collect();
 
         MockFunction {
             alifetimes,
             argnames,
             argty,
-            attrs: self.attrs.to_vec(),
+            attrs,
             call_argty,
             call_exprs,
             call_generics,
@@ -342,6 +350,7 @@ impl<'a> Builder<'a> {
             egenerics,
             cgenerics,
             fn_params,
+            impl_trait,
             is_static,
             mod_ident: self.parent.unwrap_or(&Ident::new("FIXME", Span::call_site())).clone(),
             output,
@@ -454,6 +463,8 @@ pub(crate) struct MockFunction {
     cgenerics: Generics,
     /// The mock function's generic types as a list of types
     fn_params: Vec<Ident>,
+    /// The original return type, if `deimplify` replaced it
+    impl_trait: Option<TypeImplTrait>,
     /// Is this for a static method or free function?
     is_static: bool,
     /// name of the function's parent module
@@ -620,18 +631,70 @@ impl MockFunction {
                     quote!(#(#argnames,)*)
                 )
             };
+            let real_call = quote!(
+                self.__mockall_real.#name(#(#argnames,)*) #await_token
+            );
+            let mock_call = quote!(
+                #deref #expectations.#call #tbf(#mock_args)
+            );
+            let mut sig = self.sig.clone();
+            let body = match &self.impl_trait {
+                None => quote!(
+                    if #use_real { #real_call } else { #mock_call }
+                ),
+                Some(tit) if is_future(tit) => {
+                    // The real future may borrow from any argument, so it
+                    // can't be boxed like the expectation's.  Await whichever
+                    // one applies instead.
+                    sig.output = parse_quote!(-> #tit);
+                    quote!(
+                        let __mockall_fut = if #use_real {
+                            ::std::result::Result::Ok(#real_call)
+                        } else {
+                            ::std::result::Result::Err(#mock_call)
+                        };
+                        async move {
+                            match __mockall_fut {
+                                ::std::result::Result::Ok(__mockall_f) =>
+                                    __mockall_f.await,
+                                ::std::result::Result::Err(__mockall_f) =>
+                                    __mockall_f.await,
+                            }
+                        }
+                    )
+                },
+                Some(tit) => {
+                    // Box the real value like the expectation's, but let it
+                    // borrow from self.
+                    let mut tit = tit.clone();
+                    let has_lifetime = tit.bounds.iter()
+                        .any(|tpb| matches!(tpb, TypeParamBound::Lifetime(_)));
+                    let borrows_self = sig.receiver()
+                        .is_some_and(|r| r.reference.is_some());
+                    if borrows_self && !has_lifetime {
+                        tit.bounds.push(parse_quote!('_));
+                    }
+                    let bounds = &tit.bounds;
+                    sig.output = parse_quote!(-> #tit);
+                    deimplify(&mut sig.output);
+                    quote!(
+                        if #use_real {
+                            let __mockall_r: ::std::boxed::Box<dyn #bounds> =
+                                ::std::boxed::Box::new(#real_call);
+                            __mockall_r.into()
+                        } else {
+                            #mock_call
+                        }
+                    )
+                }
+            };
             quote!(
                 #(#attrs)*
                 #dead_code
                 #no_mangle
                 #vis #sig {
                     #prelude
-                    if #use_real {
-                        self.__mockall_real.#name(#(#argnames,)*)
-                            #await_token
-                    } else {
-                        #deref #expectations.#call #tbf(#mock_args)
-                    }
+                    #body
                 }
             )
         } else {

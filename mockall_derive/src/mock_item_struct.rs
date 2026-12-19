@@ -15,8 +15,10 @@ use crate::{
     MockableStruct,
     compile_error,
     gen_mod_ident,
+    is_future,
     mock_function::{self, MockFunction},
-    mock_trait::MockTrait
+    mock_trait::MockTrait,
+    recorded_impl_trait
 };
 
 fn phantom_default_inits(generics: &Generics) -> Vec<TokenStream> {
@@ -243,6 +245,24 @@ fn spy_trait_bound(path: &Path, impl_: &ItemImpl) -> TypeParamBound {
     parse_quote!(#path)
 }
 
+/// Must the real object be `'static` for a trait-based spy to spy on this
+/// method?
+fn needs_static(iif: &ImplItemFn) -> bool {
+    let sig = &iif.sig;
+    // Static and generic methods store their expectations as `dyn Any`.
+    let stores_any = sig.receiver().is_none() ||
+        sig.generics.type_params().next().is_some() ||
+        sig.generics.const_params().next().is_some() ||
+        sig.generics.where_clause.is_some();
+    // The spy boxes an "impl trait" return value.  Without a reference to
+    // self, the box can't borrow anything.
+    let boxes_owned = sig.receiver().is_some_and(|r| r.reference.is_none()) &&
+        iif.attrs.iter()
+            .filter_map(recorded_impl_trait)
+            .any(|tit| !is_future(&tit));
+    stores_any || boxes_owned
+}
+
 /// Give a trait-based spy a type parameter for the real object that it wraps.
 /// Returns the real object's type.
 fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
@@ -253,15 +273,9 @@ fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
             bounds.push(spy_trait_bound(path, impl_));
         }
     }
-    // Static and generic methods store their expectations as `dyn Any`.
     let needs_static = impls.iter()
         .flat_map(|impl_| impl_.items.iter())
-        .any(|ii| matches!(ii, ImplItem::Fn(iif) if
-            iif.sig.receiver().is_none() ||
-            iif.sig.generics.type_params().next().is_some() ||
-            iif.sig.generics.const_params().next().is_some() ||
-            iif.sig.generics.where_clause.is_some()
-        ));
+        .any(|ii| matches!(ii, ImplItem::Fn(iif) if needs_static(iif)));
     if needs_static {
         bounds.push(parse_quote!('static));
     }
