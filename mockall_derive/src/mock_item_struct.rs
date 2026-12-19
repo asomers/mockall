@@ -263,7 +263,6 @@ fn needs_static(iif: &ImplItemFn) -> bool {
     stores_any || boxes_owned
 }
 
-/// Give a trait-based spy a type parameter for the real object that it wraps.
 /// Returns the real object's type.
 fn add_real_type_param(generics: &mut Generics, impls: &mut [ItemImpl]) -> Type
 {

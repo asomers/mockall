@@ -738,13 +738,11 @@ impl MockFunction {
                 Some(GenericArgument::Type(arg)) if self.is_self(arg))))
     }
 
-    /// Is the receiver a spy by value?
     fn consumes_self(&self) -> bool {
         self.sig.receiver().is_some_and(|r| r.reference.is_none() &&
             (r.colon_token.is_none() || self.is_self(&r.ty)))
     }
 
-    /// The object that a spy calls its real method on
     fn spy_real_receiver(&self) -> TokenStream {
         let real = quote!(self.__mockall_real);
         let ty = match self.sig.receiver() {
@@ -764,8 +762,8 @@ impl MockFunction {
         }
     }
 
-    /// The argument that a spy passes to its real method.  Where the spy
-    /// takes another spy, the real method wants that spy's real object.
+    /// Where the spy takes another spy, the real method wants that spy's
+    /// real object.
     fn spy_real_arg(&self, argname: &Pat, ty: &Type) -> TokenStream {
         match ty {
             ty if self.is_self(ty) => quote!(#argname.__mockall_real),
@@ -782,8 +780,7 @@ impl MockFunction {
         }
     }
 
-    /// Turn what the real method returned into what the spy returns.  Where
-    /// the real method returns a real object, the spy returns a spy.
+    /// Where the real method returns a real object, the spy returns a spy.
     fn spy_output(&self, real: TokenStream) -> TokenStream {
         let ty = match &self.sig.output {
             ReturnType::Type(_, ty)

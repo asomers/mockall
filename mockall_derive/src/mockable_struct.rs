@@ -509,7 +509,6 @@ impl From<(ItemImpl, GenerateMode)> for MockableStruct {
 }
 
 impl MockableStruct {
-    /// Parse the input of `mock!` or `spy!`
     pub fn parse(input: ParseStream, mode: GenerateMode)
         -> syn::parse::Result<Self>
     {
