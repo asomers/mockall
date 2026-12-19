@@ -1152,56 +1152,9 @@
 //! Spies work with async methods too, whether they use `#[async_trait]`,
 //! native `async fn`, or return `impl Future`.
 //!
-//! ```
-//! # use mockall::*;
-//! use async_trait::async_trait;
-//! use futures::executor::block_on;
-//!
-//! #[autospy]
-//! #[async_trait]
-//! trait AsyncFoo: Send + Sync {
-//!     async fn fetch(&self, id: u32) -> String;
-//! }
-//!
-//! struct RealService;
-//! #[async_trait]
-//! impl AsyncFoo for RealService {
-//!     async fn fetch(&self, id: u32) -> String {
-//!         format!("item-{id}")
-//!     }
-//! }
-//!
-//! # fn main() {
-//! let spy = SpyAsyncFoo::new(RealService);
-//! assert_eq!(block_on(spy.fetch(42)), "item-42");
-//! # }
-//! ```
-//!
 //! A spy stands in for `Self` in a method's signature.  Where the real
 //! method takes `Self`, the spy takes another spy.  Where the real method
 //! returns `Self`, the spy returns a new spy that wraps the returned object.
-//!
-//! ```
-//! # use mockall::*;
-//! #[autospy]
-//! trait Shape {
-//!     fn scaled(&self, by: u32) -> Self;
-//!     fn same(&self, other: &Self) -> bool;
-//! }
-//!
-//! struct Square(u32);
-//! impl Shape for Square {
-//!     fn scaled(&self, by: u32) -> Self { Square(self.0 * by) }
-//!     fn same(&self, other: &Self) -> bool { self.0 == other.0 }
-//! }
-//!
-//! # fn main() {
-//! let spy = SpyShape::new(Square(2));
-//! let scaled: SpyShape<Square> = spy.scaled(3);
-//! assert!(scaled.same(&SpyShape::new(Square(6))));
-//! # }
-//! ```
-//!
 //! The new spy has no expectations.  A method that takes `self` by value is
 //! different.  The spy that it returns keeps the expectations of the spy that
 //! it consumed, so a chain of builder methods works on one spy.
@@ -1553,13 +1506,7 @@ pub use mockall_derive::mock;
 
 /// Create a spy struct that wraps a real implementation.
 ///
-/// A spy delegates method calls to the real implementation by default, but
-/// allows you to override specific methods with expectations.  This enables
-/// partial mocking and call verification.
-///
-/// Only trait methods can be spied on with `spy!`; inherent methods are not
-/// supported.  Use [`#[autospy]`](attr.autospy.html) on a struct impl block
-/// to spy on inherent methods.
+/// See the [user guide](index.html#spying) for what a spy does.
 ///
 /// # Examples
 ///
@@ -1585,45 +1532,11 @@ pub use mockall_derive::mock;
 /// # fn main() {
 /// let real = RealImpl;
 /// let mut spy = SpyFoo::new(real);
-///
-/// // By default, delegates to the real implementation.
 /// assert_eq!(spy.method(21), 42);
 ///
-/// // Override with an expectation.
 /// spy.expect_method()
 ///     .returning(|x| x + 1);
 /// assert_eq!(spy.method(5), 6);
-/// # }
-/// ```
-///
-/// Use `calling_real()` to delegate to the real implementation while still
-/// verifying call counts:
-///
-/// ```
-/// # use mockall_derive::spy;
-/// trait Compute {
-///     fn compute(&self, x: u32) -> u32;
-/// }
-///
-/// struct Doubler;
-/// impl Compute for Doubler {
-///     fn compute(&self, x: u32) -> u32 { x * 2 }
-/// }
-///
-/// spy! {
-///     Calc {
-///     }
-///     impl Compute for Calc {
-///         fn compute(&self, x: u32) -> u32;
-///     }
-/// }
-///
-/// # fn main() {
-/// let mut spy = SpyCalc::new(Doubler);
-/// spy.expect_compute()
-///     .times(1)
-///     .calling_real();
-/// assert_eq!(spy.compute(5), 10);
 /// # }
 /// ```
 ///
@@ -1631,47 +1544,22 @@ pub use mockall_derive::mock;
 /// the declared traits.  This allows wrapping different concrete types with
 /// the same spy definition.
 ///
-/// The `spy!` macro also implements [`IntoSpy`] for any type satisfying the
-/// trait bounds, allowing you to write `real.into_spy()` instead of
-/// `SpyFoo::new(real)`:
-///
-/// ```
-/// # use mockall_derive::spy;
-/// use mockall::IntoSpy;
-///
-/// trait MyTrait { fn method(&self, x: u32) -> u32; }
-/// struct RealImpl;
-/// impl MyTrait for RealImpl { fn method(&self, x: u32) -> u32 { x * 2 } }
-/// spy! { Foo {} impl MyTrait for Foo { fn method(&self, x: u32) -> u32; } }
-///
-/// # fn main() {
-/// let real = RealImpl;
-/// let spy: SpyFoo<_> = real.into_spy();
-/// assert_eq!(spy.method(21), 42);
-/// # }
-/// ```
+/// With [`IntoSpy`] in scope, `real.into_spy()` does the same as
+/// `SpyFoo::new(real)`.
 ///
 /// ## Limitations
 ///
 /// * Only trait methods can be spied on.  Use
 ///   [`#[autospy]`](attr.autospy.html) for inherent methods.
-/// * Static methods do not delegate; they behave like regular mock
-///   expectations.
-/// * A method that returns `impl Trait` cannot take arguments that borrow,
-///   such as `&str`, unless it returns `impl Future`.
-/// * An argument may name `Self` only as `Self`, `&Self` or `&mut Self`.
-///   A return type may name it only as `Self`, `Option<Self>` or
-///   `Result<Self, _>`.
-/// * The receiver must be `self`, `&self`, `&mut self` or
-///   `self: Box<Self>`.
+/// * The limitations of [`#[autospy]`](attr.autospy.html#limitations) on
+///   method signatures apply too.
 pub use mockall_derive::spy;
 
 /// Automatically generate spy types for traits and struct impls.
 ///
 /// Similar to [`#[automock]`](attr.automock.html), but generates a spy struct
-/// (prefixed with "Spy") instead of a mock struct.  A spy delegates method
-/// calls to a wrapped real implementation by default, while allowing individual
-/// methods to be overridden with expectations.
+/// (prefixed with "Spy") instead of a mock struct.  See the
+/// [user guide](index.html#spying) for what a spy does.
 ///
 /// # Examples
 ///
@@ -1765,10 +1653,8 @@ pub use mockall_derive::autospy;
 
 /// Constructor trait for building a spy from a real value.
 ///
-/// This trait is automatically implemented by the [`spy!`] macro and
-/// [`#[autospy]`](attr.autospy.html) on the generated spy struct.  You
-/// normally won't call this directly — use the [`IntoSpy`] trait
-/// instead.
+/// [`spy!`] and [`#[autospy]`](attr.autospy.html) implement it for the spy
+/// structs that they generate.  You normally use [`IntoSpy`] instead.
 pub trait SpyFrom<T> {
     /// Create a spy wrapping the given real value.
     fn spy_from(real: T) -> Self;
@@ -1776,9 +1662,8 @@ pub trait SpyFrom<T> {
 
 /// Conversion trait for turning a real value into a spy.
 ///
-/// This is the reciprocal of [`SpyFrom`].  It is automatically available
-/// for any type `T` when a spy struct implements `SpyFrom<T>` (which the
-/// [`spy!`] macro and [`#[autospy]`](attr.autospy.html) generate).
+/// This is the reciprocal of [`SpyFrom`].  Every `T` has it for each spy
+/// struct that implements `SpyFrom<T>`.
 ///
 /// # Examples
 ///
