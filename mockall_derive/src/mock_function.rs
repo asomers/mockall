@@ -215,6 +215,7 @@ impl<'a> Builder<'a> {
     pub fn build(self) -> MockFunction {
         let mut argnames = Vec::new();
         let mut argty = Vec::new();
+        let mut call_argty = Vec::new();
         let mut is_static = true;
         let mut predexprs = Vec::new();
         let mut predty = Vec::new();
@@ -258,6 +259,7 @@ impl<'a> Builder<'a> {
                 };
                 argnames.push(argname);
                 argty.push(aty.clone());
+                call_argty.push((*pt.ty).clone());
             } else {
                 is_static = false;
             }
@@ -332,6 +334,7 @@ impl<'a> Builder<'a> {
             argnames,
             argty,
             attrs: self.attrs.to_vec(),
+            call_argty,
             call_exprs,
             call_generics,
             call_vis: expectation_visibility(self.vis, call_levels),
@@ -435,6 +438,8 @@ pub(crate) struct MockFunction {
     argty: Vec<Type>,
     /// any attributes on the original function, like #[inline]
     pub attrs: Vec<Attribute>,
+    /// Types of call_exprs, as seen from the mock function itself
+    call_argty: Vec<Type>,
     /// Expressions that should be used for Expectation::call's arguments
     call_exprs: Vec<TokenStream>,
     /// Generics used for the expectation call
@@ -586,30 +591,46 @@ impl MockFunction {
                 }
             )
         } else if self.generate_mode == GenerateMode::Spy {
-            let method_ident = self.name();
             let argnames = &self.argnames;
-            let spy_call = if self.return_refmut {
-                Ident::new("spy_call_mut", Span::call_site())
-            } else {
-                Ident::new("spy_call", Span::call_site())
-            };
+            let call_argty = &self.call_argty;
+            let predexprs = &self.predexprs;
             let await_token = if self.sig.asyncness.is_some() {
                 quote!(.await)
             } else {
                 quote!()
+            };
+            let expectations = quote!(self.#substruct_obj #name);
+            // The expectation must only see the arguments by reference, so
+            // they can still be moved into the real method.
+            let (prelude, use_real, mock_args) = if self.concretize {
+                // The concretized arguments borrow the originals, which the
+                // real method still needs.
+                (
+                    quote!(),
+                    quote!({
+                        #(let #argnames: #call_argty = #call_exprs;)*
+                        #expectations.spy_use_real #tbf(#(#predexprs,)*)
+                    }),
+                    quote!(#(#call_exprs,)*)
+                )
+            } else {
+                (
+                    quote!(#(let #argnames: #call_argty = #call_exprs;)*),
+                    quote!(#expectations.spy_use_real #tbf(#(#predexprs,)*)),
+                    quote!(#(#argnames,)*)
+                )
             };
             quote!(
                 #(#attrs)*
                 #dead_code
                 #no_mangle
                 #vis #sig {
-                    if let Some(__mockall_result) =
-                        self.#substruct_obj #name.#spy_call #tbf(#(#call_exprs,)*)
-                    {
-                        #deref __mockall_result
-                    } else {
-                        self.__mockall_real.#method_ident(#(#argnames,)*)
+                    #prelude
+                    if #use_real {
+                        self.__mockall_real.#name(#(#argnames,)*)
                             #await_token
+                    } else {
+                        #deref #expectations.#call #tbf(#mock_args)
                     }
                 }
             )
@@ -1264,14 +1285,30 @@ impl ToTokens for CommonExpectationMethods<'_> {
             }
         ).to_tokens(tokens);
 
-        // Generate calling_real() only in spy mode
         if self.f.generate_mode == GenerateMode::Spy {
+            let (desc_fmt, desc_args) = self.f.desc();
             quote!(
                 /// Delegate to the real implementation while still
                 /// recording the call for verification.
                 #v fn calling_real(&mut self) -> &mut Self {
                     self.common.call_real = true;
                     self
+                }
+
+                /// Should the spy call the real method?  If so, the call
+                /// is recorded here.
+                #[doc(hidden)]
+                #[allow(clippy::ptr_arg)]
+                #[allow(clippy::ref_option)]
+                #v fn spy_use_real #lg (&self, #(#argnames: &#predty, )*)
+                    -> bool
+                {
+                    if self.common.call_real {
+                        use ::mockall::{ViaDebug, ViaNothing};
+                        self.common.call(
+                            || std::format!(#desc_fmt, #desc_args));
+                    }
+                    self.common.call_real
                 }
             ).to_tokens(tokens);
         }
@@ -1322,6 +1359,31 @@ impl ToTokens for CommonExpectationsMethods<'_> {
                 }
             }
         ).to_tokens(tokens);
+
+        if self.f.generate_mode == GenerateMode::Spy {
+            let argnames = &self.f.argnames;
+            let lg = lifetimes_to_generics(&self.f.alifetimes);
+            let predty = &self.f.predty;
+            quote!(
+                impl #ig Expectations #tg #wc {
+                    /// Should the spy call the real method?  It should
+                    /// unless an expectation matches the arguments.
+                    #[allow(clippy::ptr_arg)]
+                    #[allow(clippy::ref_option)]
+                    #v fn spy_use_real #lg (&self, #(#argnames: &#predty, )*)
+                        -> bool
+                    {
+                        self.0.iter()
+                            .find(|__mockall_e|
+                                  __mockall_e.matches(#(#argnames, )*) &&
+                                  (!__mockall_e.is_done()
+                                   || self.0.len() == 1))
+                            .map_or(true, |__mockall_e|
+                                  __mockall_e.spy_use_real(#(#argnames, )*))
+                    }
+                }
+            ).to_tokens(tokens);
+        }
     }
 }
 
@@ -2136,30 +2198,6 @@ impl ToTokens for RefExpectation<'_> {
                 }
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call() for spy mode (ref return)
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let output = &self.f.output;
-            let v = &self.f.privmod_vis;
-            quote!(
-                impl #ig Expectation #tg #wc {
-                    #[doc(hidden)]
-                    #v fn spy_call #lg (&self, #(#argnames: #argty, )* )
-                        -> Option<#output>
-                    {
-                        if self.common.call_real {
-                            panic!("calling_real() is not supported for \
-                                    methods returning references");
-                        }
-                        Some(self.call(#(#argnames, )*))
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 
@@ -2249,30 +2287,6 @@ impl ToTokens for RefMutExpectation<'_> {
                 }
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call_mut() for spy mode (refmut return)
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let owned_output = &self.f.owned_output;
-            let v = &self.f.privmod_vis;
-            quote!(
-                impl #ig Expectation #tg #wc {
-                    #[doc(hidden)]
-                    #v fn spy_call_mut #lg (&mut self, #(#argnames: #argty, )* )
-                        -> Option<&mut #owned_output>
-                    {
-                        if self.common.call_real {
-                            panic!("calling_real() is not supported for \
-                                    methods returning mutable references");
-                        }
-                        Some(self.call_mut(#(#argnames, )*))
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 
@@ -2448,38 +2462,6 @@ impl ToTokens for StaticExpectation<'_> {
                 }
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call() for spy mode
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (desc_fmt, desc_args) = self.f.desc();
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let output = &self.f.output;
-            let v = &self.f.privmod_vis;
-            quote!(
-                #[allow(clippy::unused_unit)]
-                impl #ig Expectation #tg #wc {
-                    /// Call this Expectation in spy mode.
-                    /// Returns Some(value) if the expectation provides a value,
-                    /// or None if the real implementation should be called.
-                    #[doc(hidden)]
-                    #v fn spy_call #lg (&self, #(#argnames: #argty, )* )
-                        -> Option<#output>
-                    {
-                        if self.common.call_real {
-                            use ::mockall::{ViaDebug, ViaNothing};
-                            self.common.call(
-                                || std::format!(#desc_fmt, #desc_args));
-                            None
-                        } else {
-                            Some(self.call(#(#argnames, )*))
-                        }
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 
@@ -2521,36 +2503,6 @@ impl ToTokens for RefExpectations<'_> {
 
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call() for spy mode
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let output = &self.f.output;
-            let predexprs = &self.f.predexprs;
-            let v = &self.f.privmod_vis;
-            quote!(
-                impl #ig Expectations #tg #wc {
-                    #v fn spy_call #lg (&self, #(#argnames: #argty, )* )
-                        -> Option<#output>
-                    {
-                        use ::mockall::{ViaDebug, ViaNothing};
-                        let __mockall_e = self.0.iter()
-                            .find(|__mockall_e|
-                                  __mockall_e.matches(#(#predexprs, )*) &&
-                                  (!__mockall_e.is_done()
-                                   || self.0.len() == 1));
-                        match __mockall_e {
-                            Some(__mockall_e) =>
-                                __mockall_e.spy_call(#(#argnames, )*),
-                            None => None,
-                        }
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 
@@ -2593,37 +2545,6 @@ impl ToTokens for RefMutExpectations<'_> {
 
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call_mut() for spy mode
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let owned_output = &self.f.owned_output;
-            let predexprs = &self.f.predexprs;
-            let v = &self.f.privmod_vis;
-            quote!(
-                impl #ig Expectations #tg #wc {
-                    #v fn spy_call_mut #lg (&mut self, #(#argnames: #argty, )* )
-                        -> Option<&mut #owned_output>
-                    {
-                        use ::mockall::{ViaDebug, ViaNothing};
-                        let __mockall_n = self.0.len();
-                        let __mockall_e = self.0.iter_mut()
-                            .find(|__mockall_e|
-                                  __mockall_e.matches(#(#predexprs, )*) &&
-                                  (!__mockall_e.is_done()
-                                   || __mockall_n == 1));
-                        match __mockall_e {
-                            Some(__mockall_e) =>
-                                __mockall_e.spy_call_mut(#(#argnames, )*),
-                            None => None,
-                        }
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 
@@ -2665,36 +2586,6 @@ impl ToTokens for StaticExpectations<'_> {
 
             }
         ).to_tokens(tokens);
-
-        // Generate spy_call() for spy mode
-        if self.f.generate_mode == GenerateMode::Spy {
-            let argnames = &self.f.argnames;
-            let argty = &self.f.argty;
-            let (ig, tg, wc) = self.f.egenerics.split_for_impl();
-            let lg = lifetimes_to_generics(&self.f.alifetimes);
-            let output = &self.f.output;
-            let predexprs = &self.f.predexprs;
-            let v = &self.f.privmod_vis;
-            quote!(
-                impl #ig Expectations #tg #wc {
-                    #v fn spy_call #lg (&self, #(#argnames: #argty, )* )
-                        -> Option<#output>
-                    {
-                        use ::mockall::{ViaDebug, ViaNothing};
-                        let __mockall_e = self.0.iter()
-                            .find(|__mockall_e|
-                                  __mockall_e.matches(#(#predexprs, )*) &&
-                                  (!__mockall_e.is_done()
-                                   || self.0.len() == 1));
-                        match __mockall_e {
-                            Some(__mockall_e) =>
-                                __mockall_e.spy_call(#(#argnames, )*),
-                            None => None,
-                        }
-                    }
-                }
-            ).to_tokens(tokens);
-        }
     }
 }
 

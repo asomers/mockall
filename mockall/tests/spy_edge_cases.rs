@@ -61,3 +61,115 @@ fn override_with_different_impls() {
         .returning(|x| x + 1);
     assert_eq!(spy2.compute(5), 6);
 }
+
+mod non_copy_args {
+    use super::*;
+
+    #[autospy]
+    trait Measure {
+        fn len(&self, s: String) -> usize;
+    }
+
+    struct Real;
+    impl Measure for Real {
+        fn len(&self, s: String) -> usize {
+            s.len()
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpyMeasure::new(Real);
+        assert_eq!(spy.len("abc".to_owned()), 3);
+    }
+}
+
+mod reference_returns {
+    use super::*;
+
+    #[autospy]
+    trait Holder {
+        fn get(&self) -> &u32;
+        fn get_mut(&mut self) -> &mut u32;
+    }
+
+    struct Real(u32);
+    impl Holder for Real {
+        fn get(&self) -> &u32 {
+            &self.0
+        }
+        fn get_mut(&mut self) -> &mut u32 {
+            &mut self.0
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let mut spy = SpyHolder::new(Real(1));
+        *spy.get_mut() = 2;
+        assert_eq!(*spy.get(), 2);
+    }
+
+    #[test]
+    fn calling_real() {
+        let mut spy = SpyHolder::new(Real(1));
+        spy.expect_get()
+            .times(1)
+            .calling_real();
+        assert_eq!(*spy.get(), 1);
+    }
+}
+
+mod closure_args {
+    use super::*;
+
+    #[autospy]
+    trait Apply {
+        fn apply<F: Fn(u32) -> u32 + 'static>(&self, f: F) -> u32;
+    }
+
+    struct Real;
+    impl Apply for Real {
+        fn apply<F: Fn(u32) -> u32 + 'static>(&self, f: F) -> u32 {
+            f(1)
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpyApply::new(Real);
+        assert_eq!(spy.apply(|x| x + 1), 2);
+    }
+
+    #[test]
+    fn overrides() {
+        let mut spy = SpyApply::new(Real);
+        spy.expect_apply()
+            .returning(|f| f(10));
+        assert_eq!(spy.apply(|x| x + 1), 11);
+    }
+}
+
+mod concretized_args {
+    use super::*;
+    use std::path::Path;
+
+    #[autospy]
+    trait PathLen {
+        #[concretize]
+        fn len<P: AsRef<Path>>(&self, p: P) -> usize;
+    }
+
+    struct Real;
+    impl PathLen for Real {
+        fn len<P: AsRef<Path>>(&self, p: P) -> usize {
+            p.as_ref().as_os_str().len()
+        }
+    }
+
+    #[test]
+    fn delegates() {
+        let spy = SpyPathLen::new(Real);
+        assert_eq!(spy.len(String::from("ab")), 2);
+    }
+}
